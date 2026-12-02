@@ -43,11 +43,13 @@ def get_field_menu_list(self):
         None,
         self.cut_act,
         self.copy_act,
+        ("copytosections_act", "Copy to sections...", self.series, self.field.copyTracesToSections),
         self.paste_act,
         self.pasteattributes_act,
         None,
-        ("selectall_act", "Select all traces", self.series, self.field.selectAllTraces),
-        ("deselect_act", "Deselect traces", self.series, self.field.deselectAllTraces),
+        self.selectall_act,
+        self.deselect_act,
+        self.invertselection_act,
         None,
         ("delete_act", "Delete", "Del", self.backspace),
     ]
@@ -75,6 +77,8 @@ def get_context_menu_list_obj(self):
                 ("removeobjallgroups_act", "Remove from all groups", "", self.removeFromAllGroups),
                 None,
                 ("setobjalignment_act", "Change object alignment...", "", self.editAlignment),
+                ("smoothobjztrace_act", "Smooth along ztrace...", "", self.smoothAlongZtrace),
+                ("unsmoothobjztrace_act", "Remove ztrace smoothing", "", self.removeZtraceSmoothing),
                 None,
                 ("lockobj_act", "Lock", "", self.lockObjects),
                 ("unlockobj_act", "Unlock", "", lambda : self.lockObjects(False))
@@ -94,6 +98,8 @@ def get_context_menu_list_obj(self):
                 None,
                 ("hideobj_act", "Hide", "", self.hideObj),
                 ("unhideobj_act", "Unhide", "", lambda : self.hideObj(False)),
+                ("hideunselectedobj_act", "Hide unselected objects", "", self.hideUnselectedObjects),
+                ("showallobj_act", "Show all objects", "", self.unhideAllObjects),
                 None,
                 ("removealltags_act", "Remove all tags", "", self.removeAllTags),
                 None,
@@ -163,6 +169,16 @@ def get_context_menu_list_trace(self, is_in_field=True):
     
     context_menu = [
         ("edittrace_act", "Edit attributes...", sc, self.traceDialog),
+    ]
+
+    # "Copy to sections..." lives at the field context-menu top level (next to
+    # "Copy") when invoked in the field; in the trace list it appears here.
+    if not is_in_field:
+        context_menu.append(
+            ("copytosections_act", "Copy to sections...", "", self.copyTracesToSections)
+        )
+
+    context_menu += [
         None,
         ("smoothtraces_act", "Smooth traces", "", self.smoothTraces),
         ("mergetraces_act", "Merge traces", sc, self.mergeTraces),

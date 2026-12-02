@@ -1,4 +1,4 @@
-from PyReconstruct.modules.gui.utils import getOpenRecentMenu, getGroupsMenu
+from PyReconstruct.modules.gui.utils import getOpenRecentMenu, getGroupsMenu, get_menu_dict
 
 from PyReconstruct.modules.constants import (
     kh_web,
@@ -84,6 +84,10 @@ def return_edit_menu(self):
         [
             ("undo_act", "Undo", self.series, self.undo),
             ("redo_act", "Redo", self.series, lambda : self.undo(True)),
+            None,
+            ("selectall_act", "Select all traces", self.series, self.field.selectAllTraces),
+            ("deselect_act", "Deselect traces", self.series, self.field.deselectAllTraces),
+            ("invertselection_act", "Invert selection", self.series, self.field.invertTraceSelection),
             None,
             ("cut_act", "Cut", self.series, self.field.cut),
             ("copy_act", "Copy", self.series, self.copy),
@@ -193,7 +197,16 @@ def return_series_menu(self):
             },
             None,
             ("findobjectfirst_act", "Find first object contour...", self.series, self.findObjectFirst),
-            ("removeduplicates_act", "Remove duplicate traces", "", self.deleteDuplicateTraces),
+            {
+                "attr_name": "cleanupmenu",
+                "text": "Clean up",
+                "opts":
+                [
+                    ("duplicates_act", "Duplicates...", "", self.reviewDuplicateTraces),
+                    ("removepixeldust_act", "Remove pixel-dust traces...", "", self.removePixelDustTraces),
+                    ("removeempty_act", "Remove empty traces...", "", self.removeEmptyTraces),
+                ]
+            },
             None,
             ("updatecuration_act", "Update curation from history", "", self.updateCurationFromHistory),
             None,
@@ -271,12 +284,18 @@ def return_alignments_menu(self):
             ("changealignment_act", "Modify alignments", self.series, self.modifyAlignments),
             None,
             {
-                "attr_name": "importmenu",
+                "attr_name": "importalignmentsmenu",
                 "text": "Import alignments",
                 "opts":
                 [
-                    ("importtransforms_act", ".txt file", "", self.importTransforms),
-                    ("import_swift_transforms_act", "SWiFT project", "", self.importSwiftTransforms),
+                    ## "From another series" is first because it is the common
+                    ## case (taking a colleague's alignment) and because it was
+                    ## previously only reachable through Series > Import > from
+                    ## series, where a user looking for an alignment import does
+                    ## not think to look.
+                    ("import_jser_alignments_act", "From another series (.jser)...", "", self.importAlignmentsFromSeries),
+                    ("importtransforms_act", "From .txt file...", "", self.importTransforms),
+                    ("import_swift_transforms_act", "From SWiFT project...", "", self.importSwiftTransforms),
                 ]
             },
             None,
@@ -328,9 +347,29 @@ def return_autoseg_menu(self):
     }
 
 
+def getThemeMenu(self):
+    """Create submenu for selecting the theme."""
+
+    theme = self.series.getOption("theme")
+
+    def getCall(new_theme):
+        return lambda : self.setTheme(new_theme=new_theme)
+
+    themes = [
+        ("theme_default_act", "Default", "default"),
+        ("theme_qdark_act", "Dark", "qdark"),
+    ]
+    opts_list = [
+        (act_name, text, "checkbox-True" if theme == value else "checkbox", getCall(value))
+        for act_name, text, value in themes
+    ]
+
+    return get_menu_dict("thememenu", "Theme", opts_list)
+
+
 def return_view_menu(self):
     """Return view menu."""
-    
+
     view_menu = {
         "attr_name": "viewmenu",
         "text": "View",
@@ -339,7 +378,7 @@ def return_view_menu(self):
             ("copyscreen_act", "Copy view to clipboard", "", lambda : self.saveFieldView(False)),
             ("copyscreen_act", "Save view to file", "", lambda : self.saveFieldView(True)),
             None,
-            ("changetheme_act", "Change theme", "", self.setTheme),
+            getThemeMenu(self),
             None,
             ("fillopacity_act", "Edit fill opacity...", "", self.setFillOpacity),
             None,

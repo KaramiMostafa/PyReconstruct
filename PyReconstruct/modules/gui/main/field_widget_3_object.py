@@ -1,3 +1,5 @@
+import math
+
 from .context_menu_list import get_context_menu_list_obj
 
 from PySide6.QtWidgets import (
@@ -11,12 +13,14 @@ from PyReconstruct.modules.gui.dialog import (
     TraceDialog,
     ShapesDialog,
     ObjectGroupDialog,
+    MalformedContoursDialog,
 )
 from PyReconstruct.modules.gui.popup import (
     TextWidget,
 )
 from PyReconstruct.modules.gui.utils import (
-    notify
+    notify,
+    notifyConfirm
 )
 from PyReconstruct.modules.gui.table import (
     HistoryTableWidget,
@@ -56,9 +60,9 @@ class FieldWidgetObject(FieldWidgetTrace):
 
                 ## Get selected names
                 vscroll = None  # scroll bar if object list
-                data_table = self.table_manager.hasFocus()
+                data_table = self.table_manager.activeTable(ObjectTableWidget)
 
-                if isinstance(data_table, ObjectTableWidget):
+                if data_table is not None:
                     selected_names = data_table.getSelected()
                     vscroll = data_table.table.verticalScrollBar()  # track scroll bar position
                     scroll_pos = vscroll.value()
@@ -122,18 +126,29 @@ class FieldWidgetObject(FieldWidgetTrace):
         """Edit the name of object(s) in the entire series."""
         
         ## Query user for new object name
+        ##
+        ## tags_displayed records whether the dialog is showing this selection's
+        ## real tags. It decides, further down, whether the set coming back is a
+        ## replacement or an addition: a set that was displayed and edited is the
+        ## user's intended final list, and is the only way a tag can be removed,
+        ## while a field that started blank for lack of a single value to show
+        ## cannot express a replacement without discarding tags the user never
+        ## saw.
         if len(obj_names) == 1:
             displayed_name = obj_names[0]
             tags = self.series.data.getTags(obj_names[0])
+            tags_displayed = True
         else:
             displayed_name = None
             tags=None
+            tags_displayed = False
         
         response, confirmed = TraceDialog(
             self, 
             name=displayed_name, 
             tags=tags, 
-            is_obj_list=True
+            is_obj_list=True,
+            used_tags=self.series.data.usedTags(),
         ).exec()
 
         if not confirmed:
@@ -155,7 +170,8 @@ class FieldWidgetObject(FieldWidgetTrace):
             tags,
             mode,
             sections,
-            series_states=self.series_states
+            series_states=self.series_states,
+            add_tags=not tags_displayed,
         )
 
         ## Decorator will not know to update new name and host trees if name is changed
@@ -172,12 +188,146 @@ class FieldWidgetObject(FieldWidgetTrace):
 
         self.series_states.addState()
 
-        self.series.smoothObject(
+        malformed = self.series.smoothObject(
             obj_names,
             series_states=self.series_states
         )
 
+        if malformed:
+
+            # surface the skipped contours in a dialog with enough detail to
+            # track them down; double-clicking a row focuses the field on it
+            self.malformed_contours_dialog = MalformedContoursDialog(
+                self.mainwindow,
+                malformed,
+                navigate=self.focusMalformedContour,
+                delete=self.deleteMalformedContours,
+            )
+            self.malformed_contours_dialog.show()
+
         return True
+
+    def focusMalformedContour(self, section_num: int, obj_name: str, index: int = 0):
+        """Focus the field on a trace reported in the malformed dialog."""
+
+        # switch to the trace's section first (changeSection finalizes any
+        # in-progress trace and saves field data before the switch), then frame
+        # the individual trace the way the Trace List does, rather than the
+        # whole object
+        self.mainwindow.changeSection(section_num)
+        self.mainwindow.field.findTrace(obj_name, index)
+        self.mainwindow.field.setFocus()
+
+    def deleteMalformedContours(self, records: list) -> list:
+        """Delete malformed contours chosen in the dialog.
+
+        Mirrors the object-list delete/reload path: refuse locked objects, save
+        field data, delete via the series (whose enumerateSections records the
+        undo state), then refresh the tables and field. Returns the records
+        actually deleted so the dialog can prune exactly those rows.
+        """
+        if not records:
+            return []
+
+        # like the object_function delete path, never modify locked objects
+        names = {r["name"] for r in records}
+        if any(self.series.getAttr(n, "locked") for n in names):
+            notify(
+                "Cannot delete contours of locked objects.\n"
+                "Please unlock before deleting."
+            )
+            return []
+
+        # persist field edits to section data before reloading sections
+        self.mainwindow.saveAllData()
+
+        deleted = self.series.deleteMalformedTraces(
+            records,
+            series_states=self.series_states,
+        )
+
+        if deleted:
+            self.table_manager.updateObjects({r["name"] for r in deleted})
+            self.reload()
+            self.mainwindow.seriesModified(True)
+
+        missed = len(records) - len(deleted)
+        if missed:
+            were = "was" if missed == 1 else "were"
+            notify(
+                f"{missed} of {len(records)} listed contour(s) {were} not "
+                "found and could not be deleted — they may have been changed "
+                "or removed since smoothing."
+            )
+
+        return deleted
+
+    def combineDuplicateTraces(self, choices: list) -> list:
+        """Combine the duplicate groups chosen in the duplicates list.
+
+        The callback behind the list's Combine buttons. Each choice is a
+        ``(group, keep)`` tuple naming the object to keep. Mirrors
+        deleteMalformedContours: save field data, combine through the series
+        (whose enumerateSections records one undo state for the batch), then
+        refresh the tables and field. Returns the choices actually combined
+        so the dialog can prune exactly those rows.
+
+        Series.combineDuplicateTraces refuses a group that would delete a
+        trace of a locked object, and one whose traces changed since the scan.
+        This layer says which, so no row goes uncombined without a reason.
+        """
+        if not choices:
+            return []
+
+        # the rows the series will refuse for a lock, named so the notice can
+        # explain itself; the series checks the lock again regardless
+        locked_names = set()
+        locked_rows = 0
+        for group, keep in choices:
+            kept = self.series.duplicateKeptMember(group["members"], keep)
+            names = {
+                m["name"] for m in group["members"] if m is not kept
+                and self.series.getAttr(m["name"], "locked")
+            }
+            if names:
+                locked_names |= names
+                locked_rows += 1
+
+        # persist field edits to section data before reloading sections
+        self.mainwindow.saveAllData()
+
+        applied = self.series.combineDuplicateTraces(
+            choices,
+            series_states=self.series_states,
+        )
+
+        if applied:
+            names = set()
+            for group, _keep in applied:
+                names.update(group["names"])
+            self.table_manager.updateObjects(names)
+            self.reload()
+            self.mainwindow.seriesModified(True)
+
+        if locked_names:
+            rows = "1 row was" if locked_rows == 1 else f"{locked_rows} rows were"
+            notify(
+                f"{rows} not combined because combining would delete "
+                "traces of locked objects:\n\n"
+                + "\n".join(sorted(locked_names))
+                + "\n\nUnlock them, or keep their names, and combine again."
+            )
+
+        missed = len(choices) - len(applied) - locked_rows
+        if missed > 0:
+            rows = "1 row was" if missed == 1 else f"{missed} rows were"
+            notify(
+                f"{rows} not combined because the traces changed after "
+                "the scan. Run the scan again to list them as "
+                "they are now."
+            )
+
+        return applied
     
     @object_function(update_objects=True, reload_field=False)
     def editComment(self, obj_names : list):
@@ -221,10 +371,96 @@ class FieldWidgetObject(FieldWidgetTrace):
             self.series.setAttr(obj_name, "alignment", alignment)
             self.series.addLog(obj_name, None, "Edit default alignment")
         
-        self.table_manager.refresh()
+        # remeasure these objects' traces under the new alignment
+        edited = set(obj_names)
+        self.table_manager.refreshObjects(lambda name: name in edited)
 
         return True
-    
+
+    @object_function(update_objects=False, reload_field=False)
+    def smoothAlongZtrace(self, obj_names : list):
+        """Smooth objects in the 3D scene and mesh export along a ztrace."""
+        ztrace_names = sorted(self.series.ztraces)
+        if not ztrace_names:
+            notify("There are no ztraces in this series.")
+            return False
+
+        # offer the current settings, else the object's own ztrace
+        source, target, window = None, None, 4
+        if len(obj_names) == 1:
+            current = self.series.getAttr(obj_names[0], "3D_smooth")
+            if current:
+                source, target, window = current["source"], current["target"], current["window"]
+            elif f"{obj_names[0]}_zlen" in self.series.ztraces:
+                source = f"{obj_names[0]}_zlen"
+
+        # how deep the window reaches depends on how far apart the ztrace's points are
+        span = self.series.ztraceWindowSpan(source, window) if source in self.series.ztraces else None
+        if span is None:
+            reach = "The confirmation shows how far N points reach on the chosen ztrace."
+        else:
+            reach = f"On ztrace {source}, N = {window} points span about {span:.3g} um."
+
+        structure = [
+            ["Source ztrace:", (True, "combo", ztrace_names, source)],
+            ["Target ztrace (optional):", ("combo", ztrace_names, target)],
+            ["Window N (ztrace points):", (True, "int", window)],
+            [reach],
+            ["Bends shorter than about 3N ztrace points are smoothed away, real or not. Use the smallest N that removes the jitter."],
+        ]
+        response, confirmed = QuickDialog.get(self, structure, "Smooth Along Ztrace")
+        if not confirmed:
+            return False
+        source, target, window = response
+        target = target or None
+
+        problems = self.series.ztraceSmoothingProblems(obj_names, source, target, window)
+        if problems:
+            notify("\n\n".join(problems))
+            return False
+
+        # the largest shift any section of these objects gets
+        largest = 0
+        for name in obj_names:
+            offsets = self.series.ztraceSmoothingOffsets(name, source, target, window)
+            for snum in self.series.data["objects"][name].traces:
+                largest = max(largest, math.hypot(*offsets[snum]))
+
+        if target:
+            how = f"toward ztrace {target}"
+        else:
+            span = self.series.ztraceWindowSpan(source, window)
+            how = f"with a window of {window} ztrace points (about {span:.3g} um on this ztrace)"
+        message = (
+            f"Smooth {', '.join(obj_names)} along ztrace {source} {how}. "
+            f"The largest shift is {largest:.3g} um.\n\n"
+            "Only the 3D scene and exported meshes move. Traces and the "
+            "object list's measurements stay as traced. An object already in an "
+            "open 3D scene keeps its old shape until it is generated again."
+        )
+        if not notifyConfirm(message):
+            return False
+
+        self.series_states.addState()
+        self.series.setZtraceSmoothing(obj_names, source, target, window)
+        self.mainwindow.seriesModified(True)
+
+        return True
+
+    @object_function(update_objects=False, reload_field=False)
+    def removeZtraceSmoothing(self, obj_names : list):
+        """Mesh objects as traced again."""
+        smoothed = [n for n in obj_names if self.series.getAttr(n, "3D_smooth")]
+        if not smoothed:
+            notify("The selected objects are not smoothed along a ztrace.")
+            return False
+
+        self.series_states.addState()
+        self.series.removeZtraceSmoothing(smoothed)
+        self.mainwindow.seriesModified(True)
+
+        return True
+
     @object_function(update_objects=True, reload_field=True)
     def editRadius(self, obj_names : list):
         """Modify the radius of the trace on an entire object."""
@@ -295,6 +531,51 @@ class FieldWidgetObject(FieldWidgetTrace):
         self.series.hideObjects(obj_names, hide, self.series_states)
 
         return True
+
+    # update_objects=False so the decorator does NOT run its locked-check on the
+    # selection (the SELECTED objects are the ones being kept, not modified) and
+    # does not refresh the wrong rows -- both are handled against the complement
+    # below.
+    @object_function(update_objects=False, reload_field=True)
+    def hideUnselectedObjects(self, obj_names : list):
+        """Isolate the selected object(s): hide every OTHER object throughout the
+        whole series, so the isolation persists as sections change.
+
+        Objects in the complement are hidden regardless of their locked state --
+        locking guards edits and quantification, not visibility. An empty
+        selection is a no-op (the decorator returns before we get here), so this
+        can never blank the series.
+
+            Params:
+                obj_names (list): the objects to keep visible (object-list
+                    selection, or the objects owning the field's selected traces)
+            Returns:
+                (bool): True if any object was hidden
+        """
+        keep = set(obj_names)
+        others = [name for name in self.series.data["objects"] if name not in keep]
+        if not others:  # everything is already selected -> nothing to hide
+            return False
+
+        self.series.hideObjects(others, True, self.series_states)
+        self.table_manager.updateObjects(others)
+
+        return True
+
+    def unhideAllObjects(self):
+        """Show all objects: unhide every object throughout the whole series.
+
+        The clear restore for "Hide unselected objects"; undoable series-wide,
+        like the object hide itself.
+        """
+        all_names = list(self.series.data["objects"].keys())
+        if not all_names:
+            return
+        self.mainwindow.saveAllData()
+        self.series.hideObjects(all_names, False, self.series_states)
+        self.table_manager.updateObjects(all_names)
+        self.mainwindow.seriesModified(True)
+        self.reload()
 
     @object_function(update_objects=False, reload_field=False)
     def addTo3D(self, obj_names : list):

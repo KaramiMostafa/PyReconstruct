@@ -28,8 +28,17 @@ from .grid import (
     reducePoints,
     getExterior
 )
+from .polygon import (
+    uncuttable_closed_traces
+)
 from .image import (
     getImgDims,
     point_list_2_pix
 )
 from .correlation import correlate
+from .smooth import (
+    windowDepthSpan,
+    ztraceResiduals,
+    ztraceDifferences,
+    sectionOffsets
+)

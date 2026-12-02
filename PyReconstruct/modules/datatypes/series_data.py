@@ -155,6 +155,60 @@ class SeriesData():
 
             self.updateSection(section, update_traces=True, log_events=False)
     
+    def refreshObjects(self, include) -> set:
+        """Refresh the data for some objects, leaving the others as they are.
+
+        Most of a full refresh is spent measuring traces (Feret diameters,
+        radius, centroid); reading the section files is the smaller part. This
+        still reads every section, so an object is found wherever its traces
+        are now, but measures only the traces of the objects asked for.
+
+        Each section's thickness is refreshed too, as volumes and flat areas
+        are computed from it; this changes those values for every object on
+        a section whose thickness changed. The other section values are left
+        for a full refresh.
+
+            Params:
+                include (callable): takes an object name, returns True if that
+                    object should be refreshed; asked about every object in the
+                    data and every object found on a section
+            Returns:
+                (set): the names refreshed, including any found on no section
+                    (those are removed from the data)
+        """
+        objects = self.data["objects"]
+
+        refreshed = {name for name in objects if include(name)}
+        skipped = set(objects) - refreshed
+
+        for name in refreshed:
+            del objects[name]
+
+        for snum, section in self.series.enumerateSections(
+            message="Refreshing object data..."
+        ):
+            if section.n in self.data["sections"]:
+                self.data["sections"][section.n]["thickness"] = section.thickness
+            else:
+                self.updateSection(section)
+
+            for name in section.contours:
+
+                if name in skipped:
+                    continue
+
+                if name not in refreshed:
+                    ## Not in the data before: ask once
+                    if not include(name):
+                        skipped.add(name)
+                        continue
+                    refreshed.add(name)
+
+                for trace in section.contours[name]:
+                    self.addTrace(trace, section)
+
+        return refreshed
+
     def updateSection(self, section : Section, update_traces=False, all_traces=True, log_events=True):
         """Update the existing section data.
         
@@ -231,8 +285,10 @@ class SeriesData():
                 for obj_name in added_objects:
                     
                     self.series.addLog(obj_name, None, "Create object")
-                    ## Set the fixed alignment of the object to creation
-                    self.series.setAttr(obj_name, "alignment", self.series.alignment)
+                    ## Set the fixed alignment of the object to creation,
+                    ## unless it already has one (a renamed object brings its own)
+                    if self.series.getAttr(obj_name, "alignment") is None:
+                        self.series.setAttr(obj_name, "alignment", self.series.alignment)
                     
                 for obj_name in removed_objects:
                     
@@ -399,6 +455,20 @@ class SeriesData():
         for trace_list in obj_data.traces.values():
             for trace_data in trace_list:
                 tags = tags.union(trace_data.getTags())
+        return tags
+    
+    def usedTags(self) -> set:
+        """Every tag on a trace anywhere in the series.
+
+        Read from this cache, which is kept current after each edit, so no
+        section file is opened.
+        """
+        tags = set()
+        for obj_data in self.data["objects"].values():
+            for trace_list in obj_data.traces.values():
+                for trace_data in trace_list:
+                    if trace_data.tags:
+                        tags.update(trace_data.tags)
         return tags
     
     def getAvgRadius(self, obj_name : str) -> float:

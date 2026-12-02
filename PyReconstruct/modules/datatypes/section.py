@@ -319,6 +319,11 @@ class Section():
         if self.series.isWelcomeSeries():
             return
 
+        # a deleted section can still be the b section: do not write its
+        # file back
+        if self.n not in self.series.sections:
+            return
+
         # update the series data
         if update_series_data:
             self.series.data.updateSection(self, update_traces=True)
@@ -357,6 +362,9 @@ class Section():
     def tformsModified(self, scaling_only=False):
         if len(self.tforms_values_copy) != len(self.tforms):
             return True
+        # a renamed alignment keeps its matrix, so compare the names too
+        if not scaling_only and self.tforms_names_copy != list(self.tforms):
+            return True
         for t1, t2 in zip(self.tforms_values_copy, self.tforms.values()):
             if scaling_only:
                 if abs(t1.det - t2.det) > 1e-6:
@@ -372,6 +380,7 @@ class Section():
         self.removed_traces = []
         self.modified_contours = set()
         self.tforms_values_copy = [t.copy() for t in self.tforms.values()]
+        self.tforms_names_copy = list(self.tforms)
         self.flags_modified = False
     
     def setMag(self, new_mag : float):
@@ -472,7 +481,16 @@ class Section():
                 add_tags (bool): True if tags should be added (rather than replaced)
                 log_event (bool): true if the event should be logged
         """
-        for trace in traces.copy():
+        # each trace once: this replaces every trace it is given, so a list that
+        # names one twice removes it on the first pass and then raises on the
+        # second, having already edited part of the selection. Identity, not
+        # equality, because two traces of an object can hold the same data.
+        unique_traces = []
+        for trace in traces:
+            if not any(trace is t for t in unique_traces):
+                unique_traces.append(trace)
+
+        for trace in unique_traces:
             # check if trace was highlighted
             if trace in self.selected_traces:
                 self.selected_traces.remove(trace)
@@ -492,7 +510,10 @@ class Section():
                     for tag in tags:
                         new_trace.tags.add(tag)
                 else:
-                    new_trace.tags = tags
+                    # a copy per trace: one set shared by the whole selection
+                    # (and, when pasting attributes, with the clipboard trace)
+                    # means a later in-place add lands on all of them
+                    new_trace.tags = set(tags)
             fill_mode = list(new_trace.fill_mode)
             if mode is not None:
                 style, condition = mode
@@ -667,7 +688,37 @@ class Section():
         self.deselectAllTraces()
         for trace in self.tracesAsList():
             self.addSelectedTrace(trace)
-    
+
+    def invertTraceSelection(self, include_hidden=False):
+        """Invert the trace selection: deselect every selected trace and
+        select every unselected trace.
+
+        Only traces visible in the field can become selected: hidden and
+        group-hidden traces are skipped unless include_hidden is True (the
+        show-all-traces mode). Locked objects are never selected
+        (addSelectedTrace refuses them). Selected ztrace points and flags are
+        left untouched.
+
+        (Only meant for GUI use.)
+
+            Params:
+                include_hidden (bool): True if hidden traces may be selected
+        """
+        selected = set(self.selected_traces)
+        group_hidden = set(self.traces_group_hide)
+
+        to_select = []
+        for trace in self.tracesAsList():
+            if trace in selected:
+                continue
+            if not include_hidden and (trace.hidden or trace in group_hidden):
+                continue
+            to_select.append(trace)
+
+        self.selected_traces : list[Trace] = []
+        for trace in to_select:
+            self.addSelectedTrace(trace)
+
     def hideTraces(self, traces : list = None, hide=True, log_event=True):
         """Hide traces.
 

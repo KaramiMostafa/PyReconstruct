@@ -120,16 +120,72 @@ class FieldWidgetMouse(FieldWidgetData):
             return False
     
     def autoMerge(self):
-        """Automatically merge the selected traces of the same name."""
-        # merge with existing selected traces of the same name
+        """Merge the trace just drawn with the same-name traces it overlaps."""
         if not self.series.getOption("auto_merge"):
             return
-        traces_to_merge = []
-        for t in self.section.selected_traces:
-            if t.name == self.tracing_trace.name and t.closed:
-                traces_to_merge.append(t)
-        if len(traces_to_merge) > 1:
-            self.mergeTraces(restrict=traces_to_merge)
+
+        # the trace just drawn: newTrace appends it to its contour and selects
+        # it, so a draw that was refused leaves nothing to merge
+        contour = self.section.contours.get(self.tracing_trace.name)
+        if not contour:
+            return
+        new_trace = contour[-1]
+        if not new_trace.closed or new_trace not in self.section.selected_traces:
+            return
+
+        # The candidates are the visible closed traces of the same name on this
+        # section, whether or not they are selected: tracing in polygon mode
+        # often leaves the existing trace unselected (issue #138).
+        candidates = [
+            t for t in contour
+            if t is not new_trace and t.closed and not t.hidden
+        ]
+
+        # Only the traces the new stroke actually runs into are merged, and
+        # transitively: it runs into A, A runs into B.
+        #
+        # Merging is destructive -- the traces are deleted and rebuilt from one
+        # set of attributes -- so a trace the stroke shares nothing with has to
+        # be left alone. Tags belong to a trace, not to the contour it is part
+        # of, and every trace of a contour can carry its own; rebuilding the
+        # whole selection from a single trace's attributes threw that away, in
+        # whichever direction. Which is also why nothing done here may depend on
+        # what is merely *selected*: the selection is a lineage that outlives
+        # each merge, since the merged trace is what stays selected.
+        group = [new_trace]
+        growing = True
+        while growing:
+            growing = False
+            for trace in candidates.copy():
+                if any(trace.overlaps(g, threshold=0) for g in group):
+                    group.append(trace)
+                    candidates.remove(trace)
+                    growing = True
+
+        if len(group) < 2:  # a stroke on its own stays exactly as drawn
+            return
+
+        # What the merged trace keeps: the stroke's own attributes, which are
+        # the palette the user is tracing with, plus the tags of every trace it
+        # absorbed -- a tag on a trace being extended is not something the user
+        # asked to lose by extending it.
+        attrs = new_trace.copy()
+        for trace in group:
+            attrs.mergeTags(trace)
+
+        self.mergeTraces(restrict=group, attrs_from=attrs)
+
+    def autoMergeDrawnTrace(self):
+        """Auto-merge the trace just drawn as part of the draw's undo step.
+
+        The draw has already saved an undo state and the merge saves another,
+        but to the user they are one action: one undo must restore the section
+        as it was before the draw, not leave the unmerged trace (issue #137).
+        """
+        section_states = self.series_states[self.series.current_section]
+        n_states = len(section_states.undo_states)
+        self.autoMerge()
+        section_states.dropStatesAfter(n_states)
 
     def pointerPress(self, event):
         """Called when mouse is pressed in pointer mode.
@@ -269,6 +325,15 @@ class FieldWidgetMouse(FieldWidgetData):
                                 mode=self.selected_trace.fill_mode
                             )
 
+                            # Record the split as an undo state, in the same
+                            # order @field_interaction uses (issue #99). The
+                            # split renames a trace out of the focused object
+                            # and into a brand-new <obj>_split contour; without
+                            # a state naming BOTH contours, a later undo
+                            # restores the original trace while leaving the
+                            # <obj>_split copy in place -- one trace becomes
+                            # two.
+                            self.saveState()
                             self.generateView()
 
                         else:  ## incorporate into obj
@@ -441,7 +506,9 @@ class FieldWidgetMouse(FieldWidgetData):
     
     def tracePress(self, event):
         """Called when mouse is pressed in trace mode."""
-        
+        if self.is_image_loading:
+            return
+
         if self.is_line_tracing:
             
             self.linePress(event)
@@ -462,7 +529,9 @@ class FieldWidgetMouse(FieldWidgetData):
 
     def traceMove(self, event):
         """Called when mouse is moved in trace mode."""
-        
+        if self.is_image_loading:
+            return
+
         if self.is_line_tracing:
             
             self.update()
@@ -473,7 +542,9 @@ class FieldWidgetMouse(FieldWidgetData):
     
     def traceRelease(self, event):
         """Called when mouse is released in trace mode."""
-        
+        if self.is_image_loading:
+            return
+
         trace_mode = self.series.getOption("trace_mode")
 
         ## User is already line tracing
@@ -544,7 +615,7 @@ class FieldWidgetMouse(FieldWidgetData):
             )
             
             if closed and len(self.current_trace) > 2:
-                self.autoMerge()
+                self.autoMergeDrawnTrace()
                 
             self.current_trace = []
     
@@ -570,10 +641,22 @@ class FieldWidgetMouse(FieldWidgetData):
 
             self.deactivateMouseBoundaryTimer()
 
+            recreated = False
+
             if len(self.current_trace) > 1:
                 
                 current_trace_copy = self.current_trace.copy()
                 
+                # detect whether newTrace actually added the replacement: it is
+                # a no-op when the trace layer is hidden (@field_interaction) or
+                # when the retraced line collapses to < 2 points. The return
+                # value cannot be used here because it carries log_event, which
+                # is forced False while scissoring. Nor can added_traces: on a
+                # logged draw, the table refresh inside newTrace clears it
+                # (clearTracking) before newTrace returns. Count the contour.
+                name = self.tracing_trace.name
+                contour_before = len(self.section.contours.get(name, []))
+
                 self.newTrace(
                     current_trace_copy,
                     self.tracing_trace,
@@ -581,17 +664,35 @@ class FieldWidgetMouse(FieldWidgetData):
                     log_event=(log_event and (not self.is_scissoring))
                 )
                 
-                if log_event and self.is_scissoring:
+                recreated = len(self.section.contours.get(name, [])) > contour_before
+
+                if recreated and log_event and self.is_scissoring:
                     self.series.addLog(self.tracing_trace.name, self.section.n, "Modify trace(s)")
                     
-                if closed and len(self.current_trace) > 2:
-                    self.autoMerge()
+                # only a logged draw saved an undo state for the merge to join;
+                # a scissors edit is not a new draw and is not merged
+                if (
+                    recreated and closed and log_event and not self.is_scissoring
+                    and len(self.current_trace) > 2
+                ):
+                    self.autoMergeDrawnTrace()
                     
             self.current_trace = []
 
             if self.is_scissoring:
                 
                 self.is_scissoring = False
+
+                # The scissors pickup deletes the original trace up front
+                # (scissorsPress) and relies on this completion to recreate it.
+                # If the replacement was never created -- most importantly while
+                # the trace layer is hidden, where newTrace is suppressed -- put
+                # the original trace back instead of silently destroying the
+                # user's work. See issue #51.
+                if not recreated and self.tracing_trace is not None:
+                    self.section.addTrace(self.tracing_trace, log_event=False)
+                    self.section.addSelectedTrace(self.tracing_trace)
+
                 self.setMouseMode(SCISSORS)
                 self.setTracingTrace(
                     self.series.palette_traces[self.series.palette_index[0]][self.series.palette_index[1]]

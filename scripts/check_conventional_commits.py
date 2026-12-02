@@ -17,7 +17,8 @@ HEADER = re.compile(
 
 def subjects_for_range(commit_range: str) -> list[str]:
     result = subprocess.run(
-        ["git", "log", "--format=%s", commit_range],
+        # Validate fork changes, not the immutable history imported from SynapseWeb.
+        ["git", "log", "--format=%s", commit_range, "^9f15001b62f104780efe7366f4a231be9d3c26b5"],
         check=True,
         capture_output=True,
         text=True,

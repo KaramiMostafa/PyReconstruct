@@ -258,11 +258,11 @@ Saves the series/section data and closes PyReconstruct.
 
 ### Undo (Ctrl+Z)
 
-Undoes the last action you made on the trace field. Please note that this will NOT undo any action made through the object or section list.
+Undoes the last action you made on the trace field. Actions made through the lists can be undone as well. The few list actions that cannot be undone warn you before they run. If the action changed more than one section, PyReconstruct asks whether to undo it on all affected sections or only the current one.
 
 ### Redo (Ctrl+Y)
 
-Redoes the last undone action on the trace field. Like undo, this will NOT redo any action made through the object or section list.
+Redoes the last undone action on the trace field. Like undo, this also covers actions made through the lists.
 
 ### Cut (Ctrl+X)
 
@@ -471,11 +471,11 @@ Allows you to make the selected traces negative of positive (see General Concept
 
 ### Undo (Ctrl+Z)
 
-Undoes the last action you made on the trace field. Please note that this will NOT undo any action made through the object or section list.
+Undoes the last action you made on the trace field. Actions made through the lists can be undone as well. The few list actions that cannot be undone warn you before they run. If the action changed more than one section, PyReconstruct asks whether to undo it on all affected sections or only the current one.
 
 ### Redo (Ctrl+Y)
 
-Redoes the last undone action on the trace field. Like undo, this will NOT redo any action made through the object or section list.
+Redoes the last undone action on the trace field. Like undo, this also covers actions made through the lists.
 
 ### Cut (Ctrl+X)
 
@@ -617,7 +617,7 @@ Locates the last contour associated with the selected object on the object list.
 
 Pulls up a menu that allows the user to edit the name, color, tags, and fill style of all traces associated with the selected object(s).
 
-This action cannot be undone with Ctrl+Z or Edit>Undo.
+This action can be undone with Ctrl+Z or Edit>Undo. Because it changes every section the object appears on, undo asks whether to revert all of those sections or only the current one.
 
 ### Edit Radius
 
@@ -625,7 +625,7 @@ Allows the user to edit the radii of all traces associated with the selected obj
 
 This should **only** be done with objects that are known to be stamps.
 
-This action cannot be undone with Ctrl+Z or Edit>Undo.
+This action can be undone with Ctrl+Z or Edit>Undo.
 
 ### Remove All Tags
 
@@ -634,6 +634,34 @@ Removes all tags on traces associated with the selected object(s)
 ### Hide/Unhide
 
 Allows the user to set the hidden status for all individual traces associated with an objects.
+
+### Object Attributes
+
+#### Smooth Along Ztrace
+
+Smooths the selected object(s) along a ztrace in the 3D scene and in exported meshes, without realigning the series.
+
+Choose a source ztrace, an optional target ztrace, and a window N in ztrace points (default 4). The object's own `_zlen` ztrace (Create ztrace > On contour midpoints) is offered as the source. Ztrace points can be one section apart or several, so the dialog and the confirmation show how far N points span in um on the ztrace. The confirmation also shows the largest shift.
+
+- With no target, each section is shifted from its source ztrace point to the same point on a smoothed copy of the source. Each point is smoothed by fitting a straight line, against section depth, through it and N/2 neighboring ztrace points on each side. A straight ztrace, slanted or not, is left where it is.
+- With a target, each section is shifted from its source ztrace point to the target ztrace point on the same section.
+- A section with several ztrace points is shifted by their average, a section the ztrace skips is interpolated from its neighbors, and a section past either end keeps the shift at that end.
+
+What moves: the object in the 3D scene and in exported meshes. What does not move: traces, images, section transforms, and the measurement columns of the object list and its CSV export, including the object's flat area, volume and radius. The Last user column can change, because smoothing is logged on the object. Everything measured on an exported mesh is smoothed: 3D length, surface area and tortuosity, and also the mesh's own volume, because the surface is rebuilt between the shifted sections. Each exported mesh file name ends in `_smooth<N>` (or `_smooth-<target>` with a target). A scene file from Export scene... in the 3D window keeps the file name you choose, and each smoothed object inside it carries the label in its name, for example `dendrite_smooth4`. Export quantitative data fills in the ZtraceSmoothing column for a smoothed object.
+
+Smoothing cannot tell jitter from a real bend. Bends shorter than about 3N ztrace points are smoothed away, real or not. Use the smallest N that removes the jitter.
+
+A step at a flaw, such as a fold or a lost section, is spread over the window but not removed. To remove it, make a second ztrace that follows the object as it should run (for example, Smooth on the source ztrace with a new ztrace), move its points on the sections around the flaw so it crosses the flaw without the step, and choose it as the target.
+
+The object and the ztraces must use the same alignment. The setting is saved with the series, and the shifts are computed from the ztraces each time the object is generated or exported, so an edited ztrace takes effect the next time. Renaming a ztrace keeps the setting pointed at it. Deleting a ztrace the setting uses removes the smoothing from those objects, and a notice says so. Importing objects from another series does not bring their smoothing settings, and a notice lists them. An object already in an open 3D scene keeps its old shape until it is generated again. In the 3D scene, the readout shows no x and y for a smoothed object, only its name, label and section; a double-click still goes to that section.
+
+This action can be undone with Ctrl+Z or Edit>Undo.
+
+#### Remove Ztrace Smoothing
+
+Generates and exports the selected object(s) as traced again.
+
+This action can be undone with Ctrl+Z or Edit>Undo.
 
 ### 3D
 

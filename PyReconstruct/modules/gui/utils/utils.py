@@ -11,7 +11,8 @@ from PySide6.QtWidgets import (
     QProgressDialog,
     QMessageBox,
     QLabel,
-    QTableWidget
+    QTableWidget,
+    QColorDialog
 )
 from PySide6.QtGui import (
     QAction,
@@ -230,8 +231,8 @@ def notify(message):
         input("Press any key to continue...")
 
 
-def notifyConfirm(message, yn=False):
-    """Notify the user and give option to OK or cancel."""
+def notifyConfirm(message, yn=False, ok_text=None):
+    """Notify the user and give option to OK or cancel; ok_text names the OK button, e.g. Overwrite."""
 
     if yn:
 
@@ -255,6 +256,11 @@ def notifyConfirm(message, yn=False):
     else:
 
         if QApplication.instance() and not qt_offscreen:
+
+            if ok_text:
+                box = QMessageBox(QMessageBox.Warning, " ", message, QMessageBox.Ok | QMessageBox.Cancel, mainwindow)
+                box.button(QMessageBox.Ok).setText(ok_text)
+                return box.exec() == QMessageBox.Ok
         
             response = QMessageBox.warning(
                 mainwindow,
@@ -589,6 +595,20 @@ def getOpenRecentMenu(series, openSeries):
         "text": "Open recent",
         "opts": opts_list
     }
+
+
+def getColor(initial=None, parent=None):
+    """Prompt the user for a color via QColorDialog.
+
+        Params:
+            initial (tuple): the initial RGB color, or None
+            parent (QWidget): the parent widget for the dialog
+        Returns:
+            (QColor): the selected color (check isValid() for cancellation)
+    """
+    if initial:
+        return QColorDialog.getColor(QColor(*initial), parent)
+    return QColorDialog.getColor(parent=parent)
 
 
 def ask_yes_no(prompt="Please enter y/[n]: "):

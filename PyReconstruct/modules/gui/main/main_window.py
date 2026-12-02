@@ -5,11 +5,21 @@ from .main_imports import *
 from .linked_dapi import apply_mapped_feedback_style, is_multiplex_roi
 
 
+## The platform's native style name, captured before any theme switch
+## (e.g. to the Fusion-based dark prototype) ever changes it, so "Default"
+## can restore the true original look rather than whatever was set last.
+_original_style_name = None
+
+
 class MainWindow(QMainWindow):
 
     def __init__(self, filename):
         """Constructs a skeleton for an empty main window."""
         super().__init__() # initialize QMainWindow
+
+        global _original_style_name
+        if _original_style_name is None:
+            _original_style_name = QApplication.instance().style().objectName()
 
         ## Catch all exceptions and display errors
         sys.excepthook = customExcepthook  # defined in gui.utils
@@ -112,6 +122,7 @@ class MainWindow(QMainWindow):
             self.objectmenu,
             self.cut_act,
             self.copy_act,
+            self.copytosections_act,
             self.pasteattributes_act,
         ]
         self.ztrace_actions = [
@@ -400,44 +411,43 @@ class MainWindow(QMainWindow):
             )
             if not zarr_fp: return
 
-        python_bin = sys.executable
+        launch_prefix = script_launch_prefix()
         zarr_converter = Path(assets_dir) / "scripts/start_process.py"
 
         cores = determine_cpus(  # determine number of cores to use
             self.series.getOption("cpu_max")
         )
-        
+
         if create_new:
-            
-            convert_cmd = [
-                python_bin,
+
+            convert_cmd = launch_prefix + [
                 str(zarr_converter.absolute()),
                 "convert_zarr",
                 str(cores),
-                f"\"{self.series.src_dir}\"",
+                self.series.src_dir,
                 zarr_fp
             ]
-            
+
         else:
-            
-            convert_cmd = [
-                python_bin,
+
+            convert_cmd = launch_prefix + [
                 str(zarr_converter.absolute()),
                 "convert_zarr",
                 str(cores),
-                f"\"{self.series.src_dir}\""
+                self.series.src_dir
             ]
 
+        # Pass argv as a list on every platform, never through a shell, so paths
+        # read from the series file stay single literal arguments.
         if os.name == 'nt':
 
             subprocess.Popen(
                 convert_cmd, creationflags=subprocess.CREATE_NO_WINDOW
             )
-            
+
         else:
 
-            convert_cmd = " ".join(convert_cmd)
-            subprocess.Popen(convert_cmd, shell=True, stdout=None, stderr=None)
+            subprocess.Popen(convert_cmd, stdout=None, stderr=None)
 
     def changeUsername(self, new_name : str = None):
         """Edit the login name used to track history.
@@ -878,6 +888,58 @@ class MainWindow(QMainWindow):
         if self.field:
             self.checkActions()
     
+    def importAlignmentsFromSeries(self, jser_fp : str = None):
+        """Import alignments from another series.
+
+        Same import that ImportSeriesDialog's Alignments tab performs, reached
+        from Alignments > Import alignments so that all three alignment sources
+        (.jser, .txt, SWiFT) sit together.
+
+            Params:
+                jser_fp (str): the filepath for the series to import from
+        """
+        if jser_fp is None:
+            jser_fp = FileDialog.get(
+                "file",
+                self,
+                "Select Series",
+                filter="*.jser"
+            )
+        if not jser_fp: return
+
+        self.saveAllData()
+
+        o_series = Series.openJser(jser_fp)
+
+        try:
+            if not checkMag(self.series, o_series):
+                return
+
+            import_as, confirmed = ImportAlignmentsDialog(
+                self, self.series, o_series
+            ).exec()
+            if not confirmed or not import_as:
+                return
+
+            self.series.importTransforms(
+                o_series,
+                import_as,
+                self.field.series_states
+            )
+        finally:
+            o_series.close()
+
+        # the alignment submenus list the series' alignments by name
+        self.createContextMenus()
+
+        # reload the section
+        self.field.reload()
+
+        # refresh the data and lists
+        self.field.table_manager.recreateTables()
+
+        notify("Alignments imported successfully.")
+
     def importTransforms(self, tforms_fp : str = None):
         """Import transforms from a text file.
         
@@ -1010,7 +1072,7 @@ class MainWindow(QMainWindow):
                 ("Rectangle", current_shape == "rect"),
                 ("Ellipse", current_shape == "circle")
             )],
-            [("check", ("Automatically merge selected traces", self.series.getOption("auto_merge")))],
+            [("check", ("Automatically merge overlapping traces", self.series.getOption("auto_merge")))],
             [("check", ("Apply rolling average while scribbling", self.series.getOption("roll_average"))),
              ("int", self.series.getOption("roll_window"))]
         ]
@@ -1432,6 +1494,10 @@ class MainWindow(QMainWindow):
         #     if button.isChecked():
         #         self.series.current_trace = button.trace
         self.field.section.save(update_series_data=False)
+        # the b section can hold unsaved edits (flicker changes section
+        # without saving), so it is written too
+        if self.field.b_section:
+            self.field.b_section.save(update_series_data=False)
         self.series.save()
     
     def backup(self, check_auto=False, comment=""):
@@ -1873,6 +1939,18 @@ class MainWindow(QMainWindow):
             [
                 ("check", ("Smooth cuts", self.series.getOption("roll_knife_average"))),
                 ("int", self.series.getOption("roll_knife_window"))
+            ],
+            [
+                "\nWhile a cut is being drawn:"
+            ],
+            [
+                (
+                    "check",
+                    (
+                        "Ignore the other mouse buttons",
+                        self.series.getOption("knife_ignore_secondary_click")
+                    )
+                )
             ]
         ]
         response, confirmed = QuickDialog.get(self, structure, "Knife")
@@ -1882,7 +1960,8 @@ class MainWindow(QMainWindow):
         self.series.setOption("knife_del_threshold", response[0])
         self.series.setOption("roll_knife_average", response[1][0][1])
         self.series.setOption("roll_knife_window", response[2])
-        
+        self.series.setOption("knife_ignore_secondary_click", response[3][0][1])
+
         self.seriesModified()
     
     def resetTracePalette(self):
@@ -1998,14 +2077,13 @@ class MainWindow(QMainWindow):
                 
             }
 
-        python_bin = sys.executable
+        launch_prefix = script_launch_prefix()
         zarr_converter = Path(assets_dir) / "scripts/start_process.py"
-        
-        convert_cmd = [
-            python_bin,
+
+        convert_cmd = launch_prefix + [
             str(zarr_converter.absolute()),
             "create_ng_zarr",
-            f"\"{self.series.jser_fp}\""
+            self.series.jser_fp
         ]
 
         for argname, arg in args.items():
@@ -2018,24 +2096,25 @@ class MainWindow(QMainWindow):
 
                         convert_cmd += [
                             "--output",
-                            f"\"{arg}\""
+                            str(arg)
                         ]
-                        
+
                     else:
 
                         convert_cmd += [argname] + str(arg).split()
 
+        # Pass argv as a list on every platform, never through a shell, so paths
+        # read from the series file stay single literal arguments.
         if os.name == 'nt':
 
             subprocess.Popen(
                 convert_cmd,
                 creationflags=subprocess.CREATE_NO_WINDOW
             )
-            
+
         else:
 
-            convert_cmd = " ".join(convert_cmd)
-            subprocess.Popen(convert_cmd, shell=True, stdout=None, stderr=None)
+            subprocess.Popen(convert_cmd, stdout=None, stderr=None)
     
     # AUTOSEG FUNCTIONS TEMPORARILY REMOVED
 
@@ -2272,7 +2351,35 @@ class MainWindow(QMainWindow):
         
     #     self.field.zarr_layer.mergeLabels()
     #     self.field.generateView()
-    
+
+    def shuffleAutosegColors(self):
+        """Re-roll the autoseg import color arrangement and refresh the preview.
+
+        Backs the "Shuffle colors" button on the zarr import overlay. Picks a
+        new color seed (guaranteed to produce a different arrangement) and
+        regenerates the field view, which re-reads the seed and recolors the
+        label overlay in place -- so the user sees the new colors immediately
+        and the eventual import bakes in exactly those colors. Only the live
+        preview and future imports are affected; traces imported earlier keep
+        their already-assigned colors.
+        """
+        from PyReconstruct.modules.backend.autoseg.palette import next_shuffle_seed
+
+        current = self.series.getOption("autoseg_color_seed") or 0
+        palette = self.series.getOption("autoseg_color_palette") or None
+        # Enforce the "always reshuffles" guarantee over the labels actually
+        # visible on this section, not a fixed 1..63 range: with only a few
+        # labels on screen a new seed could recolor ids the user can't see and
+        # leave the visible ones unchanged (a no-op click). Fall back to the
+        # default range when the overlay can't supply present ids.
+        zarr_layer = self.field.zarr_layer
+        present_ids = zarr_layer.getPresentIds() if zarr_layer else None
+        self.series.setOption(
+            "autoseg_color_seed",
+            next_shuffle_seed(current, palette, ids=present_ids)
+        )
+        self.field.generateView()
+
     def hideSeriesTraces(self, hidden=True):
         """Hide or unhide all traces in the entire series.
         
@@ -2365,32 +2472,106 @@ class MainWindow(QMainWindow):
 
         self.series.setOption("find_zoom", z)
     
-    def deleteDuplicateTraces(self):
-        """Remove all duplicate traces from the series."""
+    def reviewDuplicateTraces(self):
+        """Find duplicate traces and open them for review.
+
+        One scan finds overlapping traces whether their names match or not,
+        one row per structure however many times it was traced. The list
+        asks which name to keep in each row and changes nothing until the
+        user combines; combining is one undoable step per press.
+        """
         self.saveAllData()
 
         structure = [
             ["Overlap threshold:", ("float", 0.95, (0, 1))],
-            [("check", ("check locked traces", True))]
+            [("check", ("check locked traces", False))]
         ]
-        response, confirmed = QuickDialog.get(self, structure, "Remove duplicate traces")
+        response, confirmed = QuickDialog.get(self, structure, "Duplicates")
         if not confirmed:
             return
         threshold = response[0]
         include_locked = response[1][0][1]
-        
-        removed = self.series.deleteDuplicateTraces(threshold, include_locked, self.field.series_states)
 
-        if removed:
-            message = "The following duplicate traces were removed:"
-            for snum in removed:
-                message += f"\nSection {snum}: " + ", ".join(removed[snum])
-            TextWidget(self, message, title="Removed Traces")
-        else:
-            notify("No duplicate traces found.")
+        groups = self.series.findDuplicateTraces(threshold, include_locked)
+        if not groups:
+            notify("No duplicate traces found at that overlap threshold.")
+            return
 
-        self.field.reload()
-        self.seriesModified(True)
+        self.duplicate_traces_dialog = DuplicateTracesDialog(
+            self,
+            groups,
+            navigate=self.field.focusMalformedContour,
+            combine=self.field.combineDuplicateTraces,
+        )
+        self.duplicate_traces_dialog.show()
+
+    def removePixelDustTraces(self):
+        """Find tiny "pixel-dust" traces and remove them through a review list.
+
+        Scans the series for small closed traces at or below a user-chosen area
+        threshold (um^2), then opens a reviewable list: nothing is removed until
+        the user inspects the candidates, deselects any to keep, and deletes.
+        Deletion is a single undoable operation (see deleteMalformedContours).
+        """
+        self.saveAllData()
+
+        structure = [
+            ["Maximum trace area (um^2):", ("float", 0.01)],
+        ]
+        response, confirmed = QuickDialog.get(
+            self, structure, "Remove pixel-dust traces"
+        )
+        if not confirmed:
+            return
+        threshold = response[0]
+        if threshold is None or threshold <= 0:
+            notify("Please enter an area threshold greater than zero.")
+            return
+
+        # locked objects are always left alone: the review-list delete path
+        # (deleteMalformedContours) refuses locked objects, so surfacing them
+        # here would be a dead end. Empty-trace removal skips locked the same way.
+        candidates = self.series.findPixelDustTraces(threshold)
+        if not candidates:
+            notify("No pixel-dust traces found at or below that area.")
+            return
+
+        # reviewable list: the user confirms/deselects before anything is deleted
+        self.pixel_dust_dialog = PixelDustDialog(
+            self,
+            candidates,
+            navigate=self.field.focusMalformedContour,
+            delete=self.field.deleteMalformedContours,
+        )
+        self.pixel_dust_dialog.show()
+
+    def removeEmptyTraces(self):
+        """Find and remove empty / degenerate traces (no meaningful geometry).
+
+        These are unambiguous (no points, zero-area closed traces, or zero-length
+        open traces), so they are removed after a single count-stating
+        confirmation rather than a review list. Locked objects are left alone.
+        Removal is one undoable operation.
+        """
+        self.saveAllData()
+
+        candidates = self.series.findEmptyTraces(include_locked=False)
+        if not candidates:
+            notify("No empty traces found.")
+            return
+
+        count = len(candidates)
+        noun = "empty trace" if count == 1 else "empty traces"
+        if not notifyConfirm(
+            f"Remove {count} {noun} from the series?\n\n"
+            "This can be undone (Ctrl+Z).",
+            yn=True,
+        ):
+            return
+
+        deleted = self.field.deleteMalformedContours(candidates)
+        if deleted:
+            notify(f"Removed {len(deleted)} {noun}.")
 
     def addTo3D(self, names, ztraces=False):
         """Generate the 3D view for a list of objects.
@@ -2621,6 +2802,11 @@ class MainWindow(QMainWindow):
         for act_name, kbd in shortcuts_dict.items():
             getattr(self, act_name).setShortcut(kbd)
             self.series.setOption(act_name, kbd)
+
+        # the focus mode label names the focus_act shortcut
+        field = getattr(self, "field", None)
+        if field is not None:
+            field.updateFocusHint()
     
     def displayAbout(self):
         """Display the widget display information about the series."""
@@ -2756,43 +2942,23 @@ class MainWindow(QMainWindow):
         
         self.viewer.setFocus()
     
-    def setTheme(self, new_theme=None):
+    def setTheme(self, new_theme):
         """Change the theme."""
-        if new_theme is None:
-            theme = self.series.getOption("theme")
-            structure = [
-                ["Theme:"],
-                [("radio", ("Default", theme=="default"), ("Dark", theme=="qdark"))]
-            ]
-            response, confirmed = QuickDialog.get(
-                self, structure, "Theme"
-            )
-            if not confirmed:
-                return
-            
-            if response[0][0][1]:
-                new_theme = "default"
-            elif response[0][1][1]:
-                new_theme = "qdark"
-            else:
-                return
-        
         app = QApplication.instance()
         if new_theme == "default":
             self.series.setOption("theme", "default")
             app.setStyleSheet("")
+            app.setStyle(QStyleFactory.create(_original_style_name))
             app.setPalette(app.style().standardPalette())
         elif new_theme == "qdark":
-            try:
-                import qdarkstyle
-            except:
-                notify("Unable to import dark theme.")
-                return
             self.series.setOption("theme", "qdark")
-            app.setStyleSheet(
-                qdarkstyle.load_stylesheet_pyside6() + 
-                qdark_addon
-            )
+            app.setStyleSheet("")
+            app.setStyle(QStyleFactory.create("Fusion"))
+            app.setPalette(fusion_dark_palette())
+
+        # rebuild the menu bar so its checkmarks reflect the new theme and
+        # every menu widget is (re)created under the new style/palette
+        self.createMenuBar()
     
     def addToRecentSeries(self, series_fp : str = None):
         """Add a series to the recently opened series list."""
@@ -2840,6 +3006,8 @@ class MainWindow(QMainWindow):
             o_series.close()
             return
         
+        not_smoothed = set()  # objects whose ztrace smoothing was not imported
+
         if "traces" in response:
             (
                 srange,
@@ -2853,7 +3021,7 @@ class MainWindow(QMainWindow):
                 keep_below,
             ) = tuple(response["traces"])
 
-            self.series.importTraces(
+            not_smoothed.update(self.series.importTraces(
                 o_series, 
                 srange, 
                 regex_filters,
@@ -2865,7 +3033,7 @@ class MainWindow(QMainWindow):
                 keep_above,
                 keep_below, 
                 self.field.series_states
-            )
+            ))
         
         if "z-traces" in response:
             regex_filters = response["z-traces"][0]
@@ -2899,7 +3067,7 @@ class MainWindow(QMainWindow):
             if bools[3]:
                 self.series.importZtraceGroups(o_series)
             if bools[4]:
-                self.series.importObjAttrs(o_series)
+                not_smoothed.update(self.series.importObjAttrs(o_series))
         
         if "alignments" in response:
             import_as = response["alignments"]
@@ -2932,6 +3100,12 @@ class MainWindow(QMainWindow):
         self.field.table_manager.refresh()
 
         notify("Import successful.")
+
+        if not_smoothed:
+            notify(
+                f"Ztrace smoothing was not imported for {', '.join(sorted(not_smoothed))}. "
+                "Smooth them along a ztrace in this series if needed."
+            )
     
     def importFromZarrLabels(self):
         """Import label data from a neuroglancer zarr."""
@@ -2991,9 +3165,11 @@ class MainWindow(QMainWindow):
 
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
+            with suppressStderr():
+                tiff_image = QImage(self.field.section.src_fp)
             painter.drawImage(
                 exported_image.rect(),
-                QImage(self.field.section.src_fp),
+                tiff_image,
                 self.rect()
             )
 
@@ -3991,10 +4167,32 @@ class MainWindow(QMainWindow):
         notify("ROI overlay display updated.")
 
 
-qdark_addon = """
-QPushButton {border: 1px solid transparent}
-QComboBox {padding-right: 40px}
-"""
+def fusion_dark_palette():
+    """Build a dark QPalette for the Fusion style.
 
-## Removed following as it overrides background color of qtablewidgetitems
-## QTableWidget:item:alternate {background-color: #222C36;}  
+    A QPalette (rather than a QSS stylesheet, as a previous dark theme
+    used) doesn't route every widget through Qt's stylesheet engine --
+    which is what broke QColorDialog's spectrum picker (it would change
+    the selected color on mouse move instead of only on click).
+    """
+    palette = QPalette()
+    palette.setColor(QPalette.ColorRole.Window, QColor(53, 53, 53))
+    palette.setColor(QPalette.ColorRole.WindowText, QColor(255, 255, 255))
+    palette.setColor(QPalette.ColorRole.Base, QColor(25, 25, 25))
+    palette.setColor(QPalette.ColorRole.AlternateBase, QColor(53, 53, 53))
+    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor(255, 255, 255))
+    palette.setColor(QPalette.ColorRole.ToolTipText, QColor(255, 255, 255))
+    palette.setColor(QPalette.ColorRole.Text, QColor(255, 255, 255))
+    palette.setColor(QPalette.ColorRole.Button, QColor(53, 53, 53))
+    palette.setColor(QPalette.ColorRole.ButtonText, QColor(255, 255, 255))
+    palette.setColor(QPalette.ColorRole.BrightText, QColor(255, 0, 0))
+    palette.setColor(QPalette.ColorRole.Link, QColor(42, 130, 218))
+    palette.setColor(QPalette.ColorRole.Highlight, QColor(42, 130, 218))
+    palette.setColor(QPalette.ColorRole.HighlightedText, QColor(0, 0, 0))
+    palette.setColor(
+        QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, QColor(127, 127, 127)
+    )
+    palette.setColor(
+        QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, QColor(127, 127, 127)
+    )
+    return palette

@@ -7,7 +7,8 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QPushButton,
     QScrollArea,
-    QApplication
+    QApplication,
+    QLabel
 )
 from PySide6.QtGui import (
     QPainter,
@@ -15,6 +16,7 @@ from PySide6.QtGui import (
 )
 from .quick_dialog import QuickDialog
 from .backup import BackupDialog
+from .autoseg_palette import AutosegColorsWidget
 
 from PyReconstruct.modules.datatypes import Series
 
@@ -87,6 +89,8 @@ class AllOptionsDialog(QDialog):
                 ["show_flags"],
                 ["fill_opacity"],
                 ["find_zoom"],
+                ["hover_columns"],
+                ["autoseg_colors"],
                 ["smoothing_3D"]
             ],
             "User/Series": [
@@ -152,7 +156,7 @@ class AllOptionsDialog(QDialog):
                 ("Poly", trace_mode == "poly"),
                 ("Combo", trace_mode == "combo")
             )],
-            [("check", ("Automatically merge selected traces", self.series.getOption("auto_merge", use_defaults)))]
+            [("check", ("Automatically merge overlapping traces", self.series.getOption("auto_merge", use_defaults)))]
         ]
         def setOption(response):
             if response[0][0][1]:
@@ -200,13 +204,28 @@ class AllOptionsDialog(QDialog):
             ["When using the knife, objects smaller than this percent"],
             ["of the original trace area will be automatically deleted."],
             None,
-            ["Knife delete threshold (%):", ("float", self.series.getOption("knife_del_threshold", use_defaults), (0, 100)), None]
+            ["Knife delete threshold (%):", ("float", self.series.getOption("knife_del_threshold", use_defaults), (0, 100)), None],
+            None,
+            ["A press of another mouse button while a cut is being drawn"],
+            ["can be ignored, so that a tablet's barrel button does not"],
+            ["cancel the cut and open the field menu over the object."],
+            None,
+            [
+                (
+                    "check",
+                    (
+                        "Ignore other mouse buttons while cutting",
+                        self.series.getOption("knife_ignore_secondary_click", use_defaults)
+                    )
+                )
+            ]
         ]
-        
+
         def setOption(response):
-            
+
             self.series.setOption("knife_del_threshold", response[0])
-            
+            self.series.setOption("knife_ignore_secondary_click", response[1][0][1])
+
         self.addOptionWidget("knife", structure, setOption)
 
         ## 3D options
@@ -328,6 +347,31 @@ class AllOptionsDialog(QDialog):
         def setOption(response):
             self.series.setOption("find_zoom", response[0])
         self.addOptionWidget("find_zoom", structure, setOption)
+
+        # hover columns configuration
+        from .hover_columns import HoverColumnsDialog
+        hover_columns = self.series.getOption("hover_columns")
+        if not hover_columns:
+            hover_columns = [(col, True) for col in HoverColumnsDialog.AVAILABLE_COLUMNS]
+
+        hover_widget = QWidget(self)
+        hover_layout = QHBoxLayout()
+        hover_label = QLabel("Hover display columns:")
+        hover_button = QPushButton("Configure...")
+        def openHoverConfig():
+            columns, confirmed = HoverColumnsDialog(self, hover_columns).exec()
+            if confirmed:
+                self.series.setOption("hover_columns", columns)
+        hover_button.clicked.connect(openHoverConfig)
+        hover_layout.addWidget(hover_label)
+        hover_layout.addWidget(hover_button)
+        hover_layout.addStretch()
+        hover_widget.setLayout(hover_layout)
+        self.addOptionWidget("hover_columns", hover_widget)
+
+        # autoseg import colors (seed + editable palette)
+        autoseg_widget = AutosegColorsWidget(self, self.series, use_defaults)
+        self.addOptionWidget("autoseg_colors", autoseg_widget)
 
         # user
         structure = [

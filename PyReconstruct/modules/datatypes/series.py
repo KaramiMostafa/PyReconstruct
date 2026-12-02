@@ -20,6 +20,15 @@ from .objects import Objects, SeriesObject
 from .default_settings import default_settings, default_series_settings
 from .host_tree import HostTree
 
+from PyReconstruct.modules.calc import (
+    area,
+    lineDistance,
+    windowDepthSpan,
+    ztraceResiduals,
+    ztraceDifferences,
+    sectionOffsets
+)
+
 from PyReconstruct.modules.constants import (
     createHiddenDir,
     welcome_series_dir,
@@ -931,7 +940,7 @@ class Series():
             self,
             obj_name : str,
             cross_sectioned : bool = True,
-            z_points : list = [],
+            z_points : list = None,
             ztrace_color : tuple = (0, 0, 0),
             log_event=True
     ):
@@ -944,7 +953,16 @@ class Series():
                 ztrace_color (tuple): color of ztrace to display in field
                 log_event (bool): True if event should be logged
         """
-        if not z_points:  # append name with "_zlen" if creating from obj
+        # A fresh list per call: a shared mutable default would let the points
+        # generated for one object leak into the next from-object ztrace.
+        if z_points is None:
+            z_points = []
+
+        # Decide this once, before the from-object branch below fills z_points:
+        # the alignment choice at the end must not see the filled list.
+        from_object = not z_points
+
+        if from_object:  # append name with "_zlen" if creating from obj
             ztrace_name = f"{obj_name}_zlen"
         else:  # use tracing_trace name
             ztrace_name = obj_name
@@ -955,7 +973,7 @@ class Series():
             del(self.ztraces[ztrace_name])
             if log_event: self.addLog(ztrace_name, None, "Updated ztrace")
 
-        if not z_points:  # generate points from already traced object if non provided
+        if from_object:  # generate points from already traced object if non provided
 
             ## If create on midpoints, make one point per section
 
@@ -997,7 +1015,7 @@ class Series():
         )
 
         ## Assign alignement to ztrace 
-        if not z_points:  # use obj alignment
+        if from_object:  # use obj alignment
             alignment = self.getAttr(obj_name, "alignment")
         else:  # use current alignment 
             alignment = self.alignment
@@ -1034,6 +1052,16 @@ class Series():
                 for g in groups:
                     self.ztrace_groups.add(g, new_name)
                 self.ztrace_groups.removeObject(name)
+                # the ztrace keeps its attributes, such as its alignment
+                if name in self.ztrace_attrs:
+                    self.ztrace_attrs[new_name] = self.ztrace_attrs.pop(name)
+                # objects smoothed along the ztrace follow it to the new name
+                for obj_name in self._smoothedAlong(name):
+                    smoothing = dict(self.getAttr(obj_name, "3D_smooth"))
+                    for key in ("source", "target"):
+                        if smoothing[key] == name:
+                            smoothing[key] = new_name
+                    self.setAttr(obj_name, "3D_smooth", smoothing)
         if new_color:
             ztrace.color = new_color
         
@@ -1084,11 +1112,20 @@ class Series():
             if log_event:
                 self.addLog(name, None, "Smooth ztrace")
 
-    def deleteZtraces(self, names : list, log_event=True):
-        """Delete a list of ztraces:
+    def deleteZtraces(self, names : list, log_event=True) -> list:
+        """Delete a list of ztraces.
+
+        Objects smoothed along or toward a deleted ztrace are meshed as traced again.
+
             Params:
                 names (list): the names of the ztraces
+            Returns:
+                (list): the objects whose ztrace smoothing was removed
         """
+        unsmoothed = sorted(set(obj for name in names for obj in self._smoothedAlong(name)))
+        if unsmoothed:
+            self.removeZtraceSmoothing(unsmoothed, log_event)
+
         for name in names:
             del(self.ztraces[name])
             self.modified_ztraces.add(name)
@@ -1096,7 +1133,219 @@ class Series():
 
             if log_event:
                 self.addLog(name, None, "Delete ztrace")
-        
+
+        return unsmoothed
+
+    def _smoothedAlong(self, ztrace_name : str) -> list:
+        """List the objects smoothed along or toward a ztrace."""
+        return [
+            obj_name for obj_name, attrs in self.obj_attrs.items()
+            if attrs.get("3D_smooth") and ztrace_name in (
+                attrs["3D_smooth"]["source"], attrs["3D_smooth"]["target"]
+            )
+        ]
+
+    def _alignment3D(self, name : str, ztrace=False) -> str:
+        """Return the alignment the 3D scene places an object or ztrace in."""
+        return self.getAttr(name, "alignment", ztrace=ztrace) or self.alignment
+
+    def _ztraceFieldPoints(self, ztrace_name : str, alignment : str) -> list:
+        """Return a ztrace's points in field coordinates under an alignment."""
+        sections = self.data["sections"]
+        points = []
+        for x, y, snum in self.ztraces[ztrace_name].points:
+            if snum not in sections:
+                continue
+            fx, fy = sections[snum]["tforms"][alignment].map(x, y)
+            points.append((fx, fy, snum))
+        return points
+
+    def ztraceSmoothingProblems(self, obj_names : list, source : str, target : str, window : int) -> list:
+        """List the reasons the objects cannot be smoothed along the ztrace.
+
+            Params:
+                obj_names (list): the objects to smooth
+                source (str): the ztrace the objects were traced along
+                target (str): the ztrace to move the source onto (None: a smoothed copy of the source)
+                window (int): the smoothing window, in ztrace points
+            Returns:
+                (list): one message per problem; empty if smoothing can run
+        """
+        ztraces = [z for z in (source, target) if z]
+        for z in ztraces:
+            if z not in self.ztraces:
+                return [f"Ztrace {z} does not exist."]
+        if window < 2:
+            return ["The window must be at least 2 ztrace points."]
+
+        alignments = self.alignments
+        z_align = self._alignment3D(source, ztrace=True)
+        for z in ztraces:
+            a = self._alignment3D(z, ztrace=True)
+            if a not in alignments:
+                return [f"Ztrace {z} uses alignment {a}, which no longer exists."]
+            if a != z_align:
+                return [
+                    f"Ztrace {source} uses alignment {z_align} but ztrace "
+                    f"{target} uses {a}. Give them the same alignment first."
+                ]
+
+        z_points = self._ztraceFieldPoints(source, z_align)
+        if len(z_points) < 2:
+            return [f"Ztrace {source} has fewer than 2 points."]
+        z_sections = set(snum for _, _, snum in z_points)
+        if target:
+            t_sections = set(snum for _, _, snum in self._ztraceFieldPoints(target, z_align))
+            if not z_sections & t_sections:
+                return [f"Ztraces {source} and {target} share no section."]
+
+        problems = []
+        for obj_name in obj_names:
+            if obj_name not in self.data["objects"]:
+                problems.append(f"Object {obj_name} has no traces.")
+                continue
+
+            base = self._alignment3D(obj_name)
+            if base not in alignments:
+                problems.append(f"Object {obj_name} uses alignment {base}, which no longer exists.")
+                continue
+            if base != z_align:
+                problems.append(
+                    f"Object {obj_name} uses alignment {base} but ztrace "
+                    f"{source} uses {z_align}. Give them the same alignment first."
+                )
+
+            obj_sections = set(self.data["objects"][obj_name].traces)
+            covered = len(obj_sections & z_sections)
+            if covered < 3:
+                problems.append(
+                    f"Ztrace {source} covers {covered} of the sections "
+                    f"{obj_name} is on. It needs to cover at least 3."
+                )
+
+        return problems
+
+    def ztraceSmoothingOffsets(self, obj_name : str, source : str, target : str, window : int) -> dict:
+        """Return the shift for each section that smooths an object along a ztrace.
+
+        Without a target, each section moves from its source ztrace point to the
+        same point on a smoothed copy of the source. With a target, it moves from
+        the source point to the target point on the same section. Check
+        ztraceSmoothingProblems first.
+
+            Params:
+                obj_name (str): the object to smooth
+                source (str): the ztrace the object was traced along
+                target (str): the ztrace to move the source onto (None: a smoothed copy of the source)
+                window (int): the smoothing window, in ztrace points
+            Returns:
+                (dict): section number : (dx, dy) in field coordinates
+        """
+        alignment = self._alignment3D(obj_name)
+        source_points = self._ztraceFieldPoints(source, alignment)
+        if target:
+            residuals = ztraceDifferences(
+                source_points, self._ztraceFieldPoints(target, alignment)
+            )
+        else:
+            residuals = ztraceResiduals(source_points, window, self.getZValues())
+
+        return sectionOffsets(residuals, self.sections)
+
+    def ztraceWindowSpan(self, ztrace_name : str, window : int) -> float:
+        """Return how far in depth a smoothing window reaches on a ztrace.
+
+            Params:
+                ztrace_name (str): the ztrace
+                window (int): the smoothing window, in ztrace points
+            Returns:
+                (float): the median depth a window of its points spans, in um; None if it has fewer than 2 points
+        """
+        zvalues = self.getZValues()
+        depths = [
+            zvalues[snum] for _, _, snum in self.ztraces[ztrace_name].points
+            if snum in zvalues
+        ]
+        if len(depths) < 2:
+            return None
+
+        return windowDepthSpan(depths, window)
+
+    def getZtraceSmoothing(self, obj_name : str) -> tuple:
+        """Return the shifts the 3D scene and mesh export apply to an object.
+
+            Params:
+                obj_name (str): the object
+            Returns:
+                (dict): section number : (dx, dy), or None if the object is meshed as traced
+                (str): the label for an exported mesh, e.g. smooth4; empty if not smoothed
+                (str): why a smoothing setting cannot be applied; empty if it can or there is none
+        """
+        smoothing = self.getAttr(obj_name, "3D_smooth")
+        if not smoothing:
+            return None, "", ""
+
+        source, target, window = smoothing["source"], smoothing["target"], smoothing["window"]
+        problems = self.ztraceSmoothingProblems([obj_name], source, target, window)
+        if problems:
+            problem = f"{obj_name} is meshed as traced, without ztrace smoothing: " + " ".join(problems)
+            return None, "", problem
+
+        offsets = self.ztraceSmoothingOffsets(obj_name, source, target, window)
+        label = f"smooth-{target}" if target else f"smooth{window}"
+
+        return offsets, label, ""
+
+    def setZtraceSmoothing(self, obj_names : list, source : str, target : str, window : int, log_event=True):
+        """Smooth objects in the 3D scene and mesh export along a ztrace.
+
+        Stores the settings on each object. Nothing else changes: the shifts are
+        computed from the live ztraces each time the object is meshed, and the
+        traces, section transforms and measurements stay as traced.
+
+            Params:
+                obj_names (list): the objects to smooth
+                source (str): the ztrace the objects were traced along
+                target (str): the ztrace to move the source onto (None: a smoothed copy of the source)
+                window (int): the smoothing window, in ztrace points
+                log_event (bool): True if event should be logged
+        """
+        target = target or None
+        problems = self.ztraceSmoothingProblems(obj_names, source, target, window)
+        if problems:
+            raise ValueError("\n".join(problems))
+
+        for obj_name in obj_names:
+            self.setAttr(
+                obj_name,
+                "3D_smooth",
+                {"source": source, "target": target, "window": window}
+            )
+            if log_event:
+                if target:
+                    event = f"Smooth along ztrace {source} toward {target}"
+                else:
+                    event = f"Smooth along ztrace {source} (window {window})"
+                self.addLog(obj_name, None, event)
+
+        self.modified = True
+
+    def removeZtraceSmoothing(self, obj_names : list, log_event=True):
+        """Mesh objects as traced again.
+
+            Params:
+                obj_names (list): the objects
+                log_event (bool): True if event should be logged
+        """
+        for obj_name in obj_names:
+            if self.getAttr(obj_name, "3D_smooth") is None:
+                continue
+            self.setAttr(obj_name, "3D_smooth", None)
+            if log_event:
+                self.addLog(obj_name, None, "Remove ztrace smoothing")
+
+        self.modified = True
+
     def rename(self, new_name : str):
         """Rename the series.
         
@@ -1181,7 +1430,63 @@ class Series():
         self.modified = True
 
         return [f"{obj}_copy" for obj in obj_names]
-    
+
+    def copyTracesToSections(self, traces : list, section_numbers, series_states=None, log_event=True):
+        """Copy traces into multiple sections at the same field (x, y) location.
+
+        The traces' points must be given in FIELD (not SCREEN) coordinates.
+        Each target section stores the points through its own inverse
+        transform, so the traces land at the identical field x-y on every
+        section regardless of how each section is aligned.
+
+        An alignment lock protects a section's transform, not its trace
+        content, so traces are copied onto every chosen section regardless of
+        its lock status (just as traces can be drawn on a locked section).
+
+            Params:
+                traces (list): the traces to copy, points in field coordinates
+                section_numbers (iterable): the target section numbers
+                series_states (dict): section number : SectionStates (GUI undo)
+                log_event (bool): True if the trace creation should be logged
+            Returns:
+                (tuple): (list of section numbers that received the traces,
+                          list of section numbers skipped because their
+                          transform is not invertible)
+        """
+        targets = set(section_numbers)
+        copied_to = []
+        skipped = []
+
+        for snum, section in self.enumerateSections(
+            message="Copying traces to sections...",
+            series_states=series_states
+        ):
+            if snum not in targets:
+                continue
+
+            # obtain this section's inverse transform ONCE; a singular
+            # (non-invertible) transform cannot place the trace, so skip the
+            # section rather than crash or store garbage points
+            try:
+                inv_tform = section.tform.inverted()
+            except Exception:
+                skipped.append(snum)
+                continue
+
+            for trace in traces:
+                new_trace = trace.copy()
+                # re-project the shared field coordinates through this section's
+                # own inverse transform so the trace occupies the same field x-y
+                new_trace.points = [inv_tform.map(*p) for p in trace.points]
+                section.addTrace(new_trace, log_event=log_event)
+            section.save()
+            copied_to.append(snum)
+
+        if copied_to:
+            self.modified = True
+
+        return copied_to, skipped
+
     def deleteAllTraces(self, trace_name : str, tags : set = None, series_states=None):
         """Delete all traces with a certain name and tag set.
         
@@ -1217,6 +1522,7 @@ class Series():
             mode : tuple = None, 
             sections : list = None, 
             series_states=None,
+            add_tags : bool = True,
             log_event=True):
         """Edit the attributes of objects.
         
@@ -1224,10 +1530,17 @@ class Series():
                 obj_names (list): the names of the objects to rename
                 name (str): the new name for the objects
                 color (tuple): the new color for the objects
-                tags (set): the tags to ADD to the traces of the objects
+                tags (set): the tags for the traces of the objects
                 mode (tuple): the display mode to set for the traces
                 section (list): the section numbers to modify the object on (default: all)
                 series_states: the series states as store in the GUI
+                add_tags (bool): True if tags should be added to each trace's
+                    existing tags, False if they should REPLACE them. Only a
+                    replacement can remove a tag, so a caller that shows the user
+                    the current tags and takes an edited set back must pass False.
+                    Additive is the default because a caller working on a
+                    selection whose tags it never displayed cannot ask for a
+                    replacement without discarding tags the user never saw.
                 log_event (bool): True if event should be logged
         """
         ## Preemptively create log
@@ -1275,7 +1588,7 @@ class Series():
             if traces:
                 
                 section.editTraceAttributes(
-                    traces, name, color, tags, mode, add_tags=True, log_event=False
+                    traces, name, color, tags, mode, add_tags=add_tags, log_event=False
                 )
                 
                 ## Gather new traces
@@ -1292,36 +1605,634 @@ class Series():
         
         self.modified = True
 
-    def smoothObject(self, obj_names: list, series_states=None, log_event=True) -> None:
-        """Smooth all traces belonging to an object."""
+    def smoothObject(self, obj_names: list, series_states=None, log_event=True) -> list:
+        """Smooth all traces belonging to an object.
+
+        Malformed traces with too few points to smooth (e.g. "pixel dust"
+        artifacts) are skipped rather than smoothed.
+
+            Returns:
+                (list): one record per skipped trace, each a dict with keys
+                    "name" (object name), "section" (section number),
+                    "points" (point count), "index" (the trace's position
+                    within the contour on that section, used to focus the
+                    field on that exact trace), "location" ((x, y) of the
+                    first point, or None when the trace has no points),
+                    "reason" (why it was skipped) and "match" (a
+                    {"color", "points"} signature used to re-find and delete
+                    the trace later). Empty when nothing was skipped.
+        """
 
         window = self.getOption("roll_window")
-        
+
         if log_event:
 
             for obj_name in obj_names:
 
                 self.addLog(obj_name, None, f"Smooth {obj_name} traces")
 
-        for _, section in self.enumerateSections(
+        malformed = []
+
+        for snum, section in self.enumerateSections(
                 message="Smoothing traces...",
                 series_states=series_states
         ):
-            
+
             for obj_name in obj_names:
-                
+
                 obj = section.contours.get(obj_name)
-                
+
                 if obj:
-                    
-                    section.modified_contours.add(obj_name)
-                    for trace in obj.traces:
-                        trace.smooth(window=window, spacing=0.004)
+
+                    smoothed_any = False
+
+                    for index, trace in enumerate(obj.traces):
+
+                        if trace.smooth(window=window, spacing=0.004):
+
+                            smoothed_any = True
+
+                        else:
+
+                            num_points = len(trace.points)
+
+                            malformed.append({
+                                "name": obj_name,
+                                "section": snum,
+                                # position within the contour, so the dialog can
+                                # frame this exact trace (findTrace) on go-to
+                                "index": index,
+                                "points": num_points,
+                                "location": (
+                                    tuple(round(c, 4) for c in trace.points[0])
+                                    if num_points else None
+                                ),
+                                # Trace.smooth only returns falsy for these two
+                                # reasons, distinguishable by the point count.
+                                "reason": (
+                                    "Fewer than 3 points"
+                                    if num_points < 3
+                                    else "Smoothing produced no points"
+                                ),
+                                # signature used to re-find this exact trace at
+                                # delete time (sections are reloaded fresh from
+                                # disk). points are rounded to the 7 decimals
+                                # save() writes, so the match survives a reload.
+                                "match": {
+                                    "color": trace.color,
+                                    "points": [
+                                        (round(x, 7), round(y, 7))
+                                        for x, y in trace.points
+                                    ],
+                                },
+                            })
+
+                    if smoothed_any:
+
+                        section.modified_contours.add(obj_name)
 
             section.save()
 
             self.modified = True
-    
+
+        return malformed
+
+    def deleteMalformedTraces(self, records : list, series_states=None, message="Deleting malformed contours...") -> list:
+        """Delete specific malformed traces reported by smoothObject.
+
+        Also used by the data clean-up operations (pixel-dust / empty traces),
+        which produce records with the same schema (name, section, match); pass
+        a different ``message`` so the progress bar reads sensibly.
+
+        Each record must carry the keys produced by smoothObject — in
+        particular "name", "section" and "match" (a {"color", "points"}
+        signature). Because sections are reloaded fresh from disk, the stored
+        signature is matched against each candidate trace by color and
+        7-decimal-rounded points rather than by object identity, so the exact
+        trace is removed even across a save/reload. A record whose trace can no
+        longer be found (e.g. it was edited or re-smoothed in the meantime) is
+        skipped and left out of the returned list.
+
+            Params:
+                records (list): malformed-contour records to delete
+                series_states: the series states as stored in the GUI (undo)
+            Returns:
+                (list): the records whose trace was found and deleted
+        """
+        ## Group records by section so each section is loaded and saved once
+        by_section = {}
+        for record in records:
+            by_section.setdefault(record["section"], []).append(record)
+
+        if not by_section:
+            return []
+
+        deleted = []
+        for snum, section in self.enumerateSections(
+            message=message,
+            series_states=series_states
+        ):
+            removed_any = False
+            for record in by_section.get(snum, []):
+                contour = section.contours.get(record["name"])
+                if not contour:
+                    continue
+                for trace in contour:
+                    if self._traceMatchesSignature(trace, record["match"]):
+                        section.removeTrace(trace)
+                        deleted.append(record)
+                        removed_any = True
+                        break
+            if removed_any:
+                section.save()
+
+        if deleted:
+            self.modified = True
+        return deleted
+
+    @staticmethod
+    def _traceMatchesSignature(trace, signature) -> bool:
+        """Whether a trace matches a malformed record's signature.
+
+        Compares color and points; points are rounded to 7 decimals (the
+        precision save() writes to disk) so a signature captured before save
+        still matches the trace once it is reloaded.
+        """
+        if trace.color != signature["color"]:
+            return False
+        points = trace.points
+        if len(points) != len(signature["points"]):
+            return False
+        for (x, y), (sx, sy) in zip(points, signature["points"]):
+            if round(x, 7) != sx or round(y, 7) != sy:
+                return False
+        return True
+
+    @staticmethod
+    def _cleanupRecord(obj_name, snum, index, trace, reason, area=None) -> dict:
+        """Build a clean-up candidate record.
+
+        Uses the same schema smoothObject produces (so the records can be
+        deleted with deleteMalformedTraces and shown in the review dialog): a
+        "match" signature of color + 7-decimal-rounded points re-finds the exact
+        trace after the section is reloaded from disk. An optional physical
+        area (um^2) is carried for display in the pixel-dust review list.
+        """
+        num_points = len(trace.points)
+        record = {
+            "name": obj_name,
+            "section": snum,
+            "index": index,
+            "points": num_points,
+            "location": (
+                tuple(round(c, 4) for c in trace.points[0])
+                if num_points else None
+            ),
+            "reason": reason,
+            "match": {
+                "color": trace.color,
+                "points": [
+                    (round(x, 7), round(y, 7)) for x, y in trace.points
+                ],
+            },
+        }
+        if area is not None:
+            record["area"] = area
+        return record
+
+    @staticmethod
+    def _traceArea(trace, tform) -> float:
+        """Physical area (um^2) of a trace, matching the object/trace tables.
+
+        Mirrors TraceData: map the points through the section transform, then
+        run the same quantification the tables use. Open traces have no
+        enclosed area.
+        """
+        if not trace.closed or len(trace.points) < 3:
+            return 0.0
+        return abs(area(tform.map(trace.points)))
+
+    def findPixelDustTraces(self, threshold_area : float, include_locked=False) -> list:
+        """Find tiny "pixel-dust" traces at or below an area threshold.
+
+        A candidate is a CLOSED trace whose physical area (um^2, computed the
+        same way the object/trace tables report it) is greater than zero and at
+        or below ``threshold_area``. Zero-area / degenerate traces are left to
+        findEmptyTraces so the two operations stay disjoint. Open traces (lines)
+        have no enclosed area and are never pixel dust. Locked objects are
+        skipped unless ``include_locked`` is True. This only scans; nothing is
+        modified. Use deleteMalformedTraces to remove the chosen records.
+
+            Params:
+                threshold_area (float): the maximum area (um^2), inclusive
+                include_locked (bool): True to also consider locked objects
+            Returns:
+                (list): candidate records (see _cleanupRecord)
+        """
+        candidates = []
+        for snum, section in self.enumerateSections(
+            message="Scanning for pixel-dust traces...",
+        ):
+            tform = section.tform
+            for cname in section.contours:
+                if not include_locked and self.getAttr(cname, "locked"):
+                    continue
+                for index, trace in enumerate(section.contours[cname]):
+                    if not trace.closed or len(trace.points) < 3:
+                        continue
+                    trace_area = self._traceArea(trace, tform)
+                    if 0 < trace_area <= threshold_area:
+                        candidates.append(self._cleanupRecord(
+                            cname, snum, index, trace,
+                            reason=(
+                                f"Area {trace_area:.6g} um^2 "
+                                f"(<= {threshold_area:.6g})"
+                            ),
+                            area=trace_area,
+                        ))
+        return candidates
+
+    def findEmptyTraces(self, include_locked=False) -> list:
+        """Find empty / degenerate traces (no meaningful geometry).
+
+        A trace is empty when it encloses/spans nothing: no points, a closed
+        trace with zero area (fewer than 3 points or fully collinear/coincident
+        points), or an open trace with zero length (all points coincident).
+        These are unambiguous to remove. Locked objects are skipped unless
+        ``include_locked`` is True. Scans only; use deleteMalformedTraces to
+        remove the chosen records.
+
+            Params:
+                include_locked (bool): True to also consider locked objects
+            Returns:
+                (list): candidate records (see _cleanupRecord)
+        """
+        candidates = []
+        for snum, section in self.enumerateSections(
+            message="Scanning for empty traces...",
+        ):
+            tform = section.tform
+            for cname in section.contours:
+                if not include_locked and self.getAttr(cname, "locked"):
+                    continue
+                for index, trace in enumerate(section.contours[cname]):
+                    npts = len(trace.points)
+                    if npts == 0:
+                        reason = "No points"
+                    elif trace.closed:
+                        if self._traceArea(trace, tform) == 0:
+                            reason = "Closed trace enclosing zero area"
+                        else:
+                            continue
+                    else:
+                        length = lineDistance(
+                            tform.map(trace.points), closed=False
+                        )
+                        if length == 0:
+                            reason = "Open trace of zero length"
+                        else:
+                            continue
+                    candidates.append(self._cleanupRecord(
+                        cname, snum, index, trace, reason=reason,
+                    ))
+        return candidates
+
+    ## A pair of traces is only worth measuring an overlap ratio for if that
+    ## ratio could possibly clear the threshold. _duplicatePairs proves a
+    ## ceiling on the ratio from quantities it already has, and skips the pair
+    ## when the ceiling falls this far below the threshold. The ceiling bounds
+    ## the ratio of the true geometry; getOverlapRatio measures a rasterized
+    ## approximation of it, which can read slightly high, so the ceiling is not
+    ## applied at the threshold itself.
+    _OVERLAP_CEILING_MARGIN = 0.05
+
+    @classmethod
+    def _duplicatePairs(cls, entries : list, threshold : float):
+        """Yield every pair of traces on a section that overlap.
+
+        ``entries`` is one tuple per trace,
+        ``(xmin, ymin, xmax, ymax, area, name, index, trace)``, where the bounds
+        and area are in the trace's own untransformed coordinates (the space
+        Trace.getOverlapRatio works in). Yields
+        ``(entry_a, entry_b, ratio, points_match)`` per overlapping pair, ``a``
+        before ``b`` in (name, index) order so the output does not depend on
+        which order the section's contours were walked in.
+
+        Duplicates can sit under one name or under two, so every trace on the
+        section is compared with every other, and a dense autosegmented section
+        carries enough traces that measuring an overlap ratio for each of those
+        pairs is not viable:
+        Trace.getOverlapRatio rasterizes both polygons, which costs about 3 ms a
+        pair. Two filters keep the number of ratios measured proportional to the
+        number of traces rather than to its square:
+
+          1. **An x-sorted sweep.** Entries are sorted by ``xmin``, so once a
+             later entry starts to the right of where the current one ends, no
+             remaining entry can touch it and the inner loop stops. Pairs whose
+             bounding boxes are disjoint are therefore never even enumerated,
+             and Trace.getOverlapRatio would have answered 0 for all of them.
+          2. **A ceiling on the ratio.** The overlap ratio is an
+             intersection-over-union, so it is at most
+             ``min(box_intersection, area_a, area_b) / max(area_a, area_b)``:
+             the shapes cannot share more than the overlap of their bounding
+             boxes, nor more than the smaller of them, and their union is at
+             least the larger of them. Two traces of the same structure have
+             nearly the same area and nearly the same bounding box, which puts
+             that ceiling near 1; two neighboring autosegmented traces whose
+             boxes merely touch put it near 0.
+
+        Point-for-point matches are settled before either filter can reach them,
+        because a trace with no area at all (a straight line, say) is still a
+        duplicate of an identical copy of itself, and both filters reason about
+        areas. That mirrors Trace.overlaps, which also answers on points first.
+
+        **Every bounding-box test here is slack by Trace's point-match
+        tolerance**, and it has to be. Two traces can match point for point
+        within that tolerance while their bounding boxes do not quite touch, so a
+        strict box test throws away pairs that Trace.overlaps calls duplicates.
+
+            Params:
+                entries (list): per-trace tuples, described above
+                threshold (float): the overlap ratio above which two traces
+                    count as duplicates, as in Trace.overlaps
+            Yields:
+                (tuple): (entry_a, entry_b, ratio, points_match)
+        """
+        ## sorted by xmin so the inner loop can stop rather than run to the end
+        entries = sorted(entries, key=lambda e: e[0])
+        ceiling_floor = threshold - cls._OVERLAP_CEILING_MARGIN
+        tol = Trace.POINTS_MATCH_TOLERANCE
+        n = len(entries)
+        for i in range(n):
+            a = entries[i]
+            axmin, aymin, axmax, aymax, aarea, aname, aindex, atrace = a
+            for j in range(i + 1, n):
+                b = entries[j]
+                bxmin, bymin, bxmax, bymax, barea, bname, bindex, btrace = b
+                if bxmin > axmax + tol:
+                    break  # sorted by xmin: nothing further can reach a
+                if atrace.closed != btrace.closed:
+                    continue  # as in Trace.overlaps
+                if aymax + tol < bymin or bymax + tol < aymin:
+                    continue  # boxes overlap in x but not in y
+
+                ## first, second: the pair in a stable order for the caller
+                if (aname, aindex) <= (bname, bindex):
+                    first, second = a, b
+                else:
+                    first, second = b, a
+
+                if atrace.pointsMatch(btrace):
+                    yield first, second, 1.0, True
+                    continue
+
+                ## the ceiling (see the docstring). Both areas zero means there
+                ## is nothing to reason about, and getOverlapRatio answers 0 for
+                ## that case rather than dividing by a collapsed bounding box.
+                ## The box overlap is clamped at zero because the tests above are
+                ## slack by the point-match tolerance, so a pair whose boxes miss
+                ## each other by less than that reaches here.
+                larger = aarea if aarea > barea else barea
+                if larger > 0:
+                    box_intersection = max(
+                        0.0,
+                        min(axmax, bxmax) - max(axmin, bxmin)
+                    ) * max(
+                        0.0,
+                        min(aymax, bymax) - max(aymin, bymin)
+                    )
+                    ceiling = min(box_intersection, aarea, barea) / larger
+                    if ceiling <= ceiling_floor:
+                        continue
+
+                ratio = atrace.getOverlapRatio(btrace)
+                if Trace.ratioIsOverlap(ratio, threshold):
+                    yield first, second, ratio, False
+
+    def findDuplicateTraces(self, threshold : float,
+                            include_locked=False) -> list:
+        """Find traces that duplicate each other, grouped by structure.
+
+        One scan for both kinds of duplicate: a structure traced twice under
+        one name, and a structure traced under two names, which is what two
+        people tracing it produce. Every trace on a section is compared with
+        every other (see _duplicatePairs), and the overlapping pairs are
+        joined into groups: a structure traced three times is one group of
+        three, not three pairs. The joining is transitive, so A over B and B
+        over C is one group even if A and C fall just short of each other.
+
+        This scan modifies nothing. Which name to keep is a question about the
+        data, so combineDuplicateTraces only acts on a name the caller picks.
+        Locked objects are skipped unless ``include_locked`` is True, matching
+        findPixelDustTraces and findEmptyTraces; even then, combining never
+        deletes a trace of a locked object (see combineDuplicateTraces).
+
+        Overlap is decided as Trace.overlaps decides it: an identical point
+        sequence, or an overlap ratio above ``threshold``.
+
+            Params:
+                threshold (float): the overlap ratio above which two traces
+                    count as duplicates
+                include_locked (bool): True to also consider locked objects
+            Returns:
+                (list): one dict per group, in section order: "section";
+                    "members", one record per trace (see _cleanupRecord) in
+                    (name, index) order; "names", the distinct object names,
+                    sorted; "count", the number of traces; "ratio", the lowest
+                    overlap ratio among the pairs that joined the group (1.0
+                    for a point-for-point match); and "location", the first
+                    member's
+        """
+        groups = []
+        for snum, section in self.enumerateSections(
+            message="Scanning for duplicate traces...",
+        ):
+            entries = []
+            for cname in section.contours:
+                if not include_locked and self.getAttr(cname, "locked"):
+                    continue
+                for index, trace in enumerate(section.contours[cname]):
+                    if not trace.points:
+                        continue  # nothing to compare; findEmptyTraces' business
+                    xmin, ymin, xmax, ymax = trace.getBounds()
+                    ## the untransformed polygon area, in the same coordinates
+                    ## getOverlapRatio rasterizes, for the ceiling in
+                    ## _duplicatePairs
+                    entries.append((
+                        xmin, ymin, xmax, ymax, abs(area(trace.points)),
+                        cname, index, trace
+                    ))
+
+            ## union-find over (name, index): each overlapping pair is an edge
+            ## and each group is a connected component
+            parent = {}
+
+            def find(key):
+                parent.setdefault(key, key)
+                while parent[key] != key:
+                    parent[key] = parent[parent[key]]
+                    key = parent[key]
+                return key
+
+            traces = {}
+            edges = []
+            for first, second, ratio, _points_match in self._duplicatePairs(
+                entries, threshold
+            ):
+                fkey, skey = (first[5], first[6]), (second[5], second[6])
+                traces[fkey], traces[skey] = first[7], second[7]
+                froot, sroot = find(fkey), find(skey)
+                if froot != sroot:
+                    parent[sroot] = froot
+                edges.append((fkey, ratio))
+            if not edges:
+                continue
+
+            keys_by_root = {}
+            for key in traces:
+                keys_by_root.setdefault(find(key), []).append(key)
+            lowest = {}
+            for key, ratio in edges:
+                root = find(key)
+                lowest[root] = min(lowest.get(root, ratio), ratio)
+
+            section_groups = []
+            for root, keys in keys_by_root.items():
+                keys.sort()
+                members = [
+                    self._cleanupRecord(
+                        name, snum, index, traces[(name, index)], reason=""
+                    )
+                    for name, index in keys
+                ]
+                section_groups.append({
+                    "section": snum,
+                    "members": members,
+                    "names": sorted({m["name"] for m in members}),
+                    "count": len(members),
+                    "ratio": float(lowest[root]),
+                    "location": members[0]["location"],
+                })
+            section_groups.sort(
+                key=lambda g: (g["members"][0]["name"], g["members"][0]["index"])
+            )
+            groups.extend(section_groups)
+
+        return groups
+
+    @staticmethod
+    def duplicateKeptMember(members : list, keep : str):
+        """The member of a duplicate group that combining under ``keep`` keeps.
+
+        A name can hold more than one trace of the group (a structure traced
+        twice under one name), so the name alone does not pick a trace. The
+        one with the most points is kept, as the most detailed tracing, then
+        the first in its contour.
+
+            Params:
+                members (list): the group's member records
+                keep (str): the object name chosen
+            Returns:
+                (dict): the member record kept, or None when no member has
+                    that name
+        """
+        candidates = [m for m in members if m["name"] == keep]
+        if not candidates:
+            return None
+        return min(candidates, key=lambda m: (-m["points"], m["index"]))
+
+    def combineDuplicateTraces(self, choices : list, series_states=None,
+                               log_event=True) -> list:
+        """Combine each chosen duplicate group into one trace.
+
+        Each choice is a ``(group, keep)`` tuple: ``group`` from
+        findDuplicateTraces and ``keep`` the object name to keep, one of the
+        group's own "names". One trace under that name survives (see
+        duplicateKeptMember) and takes the tags of every other trace in the
+        group; the others are deleted. A choice whose ``keep`` is empty or not
+        one of the group's names is skipped: the name is never guessed.
+
+        A locked object never loses a trace here: a group that would delete a
+        trace of a locked object is skipped whole. Keeping a locked trace is
+        allowed, since only its tags change.
+
+        A group is combined whole or not at all. Sections are reloaded fresh,
+        so each member is found again by its color and points, as
+        deleteMalformedTraces does. If any member cannot be found (it changed
+        or went after the scan), the group is left alone.
+
+        All the chosen groups are combined in one pass of enumerateSections,
+        so they are one undo step.
+
+            Params:
+                choices (list): (group, keep) tuples, described above
+                series_states (dict): optional dict of undo states for GUI
+                log_event (bool): True if events should be logged
+            Returns:
+                (list): the (group, keep) tuples that were combined
+        """
+        plans = {}
+        for choice in choices:
+            group, keep = choice
+            if not keep or keep not in group["names"]:
+                continue
+            kept = self.duplicateKeptMember(group["members"], keep)
+            doomed = [m for m in group["members"] if m is not kept]
+            if any(self.getAttr(m["name"], "locked") for m in doomed):
+                continue
+            plans.setdefault(group["section"], []).append(
+                (choice, [kept] + doomed)
+            )
+
+        if not plans:
+            return []
+
+        combined = []
+        for snum, section in self.enumerateSections(
+            message="Combining duplicate traces...",
+            series_states=series_states
+        ):
+            used = set()
+            kept_names = set()
+            for choice, members in plans.get(snum, []):
+                traces = []
+                for member in members:
+                    contour = section.contours.get(member["name"]) or []
+                    trace = next((
+                        t for t in contour
+                        if id(t) not in used
+                        and self._traceMatchesSignature(t, member["match"])
+                    ), None)
+                    if trace is None:
+                        break
+                    used.add(id(trace))
+                    traces.append(trace)
+                if len(traces) != len(members):
+                    ## changed since the scan: leave the group whole, and free
+                    ## the traces it claimed for the groups after it
+                    used.difference_update(id(t) for t in traces)
+                    continue
+                kept_trace = traces[0]
+                for trace in traces[1:]:
+                    kept_trace.mergeTags(trace)
+                    section.removeTrace(trace, log_event=log_event)
+                if log_event:
+                    self.addLog(
+                        kept_trace.name, snum, "Combine duplicate traces"
+                    )
+                kept_names.add(kept_trace.name)
+                combined.append(choice)
+
+            if kept_names:
+                ## mergeTags changed the kept traces in place: name their
+                ## contours as modified so the undo state records them
+                section.modified_contours.update(kept_names)
+                section.save()
+
+        if combined:
+            self.modified = True
+        return combined
+
     def editObjectRadius(self, obj_names : list, new_rad : float, series_states=None):
         """Change the radii of all traces of an object.
         
@@ -1532,11 +2443,16 @@ class Series():
     
     def importObjAttrs(self, other, regex_filters=[], restrict_to=[]):
         """Import the object attributes from another series.
+
+        Ztrace smoothing is not imported: its ztraces may be renamed or missing here.
         
             Params:
                 other (Series): the other series
                 regex_filters (list): the regex filters for the objects to include
+            Returns:
+                (list): the objects whose ztrace smoothing was not imported
         """
+        skipped = []
 
         for obj_name, obj_data in other.obj_attrs.items():
 
@@ -1559,6 +2475,10 @@ class Series():
                 if attr_name == "user_columns":
                     continue
 
+                if attr_name == "3D_smooth":
+                    skipped.append(obj_name)
+                    continue
+
                 if obj_name not in self.obj_attrs:
                     self.obj_attrs[obj_name] = {}
                 
@@ -1570,6 +2490,8 @@ class Series():
                     other_date = attr_value[-1]
                     if other_date >= self_date:
                         self.obj_attrs[obj_name]["curation"] = attr_value
+
+        return skipped
     
     def importTraces(
             self,
@@ -1601,6 +2523,8 @@ class Series():
                 keep_below (str): the series that is favored in the case of a conflict (overlap not reaching the threshold; "self", "other", or "")
                 series_states (dict): optional dict of undo states for GUI
                 log_event (bool): True if event should be logged
+            Returns:
+                (list): the objects whose ztrace smoothing was not imported
         """
         # # ensure that the two series have the same sections
         # if sorted(list(self.sections.keys())) != sorted(list(other.sections.keys())):
@@ -1657,11 +2581,12 @@ class Series():
                 restrict_to += other_groups[gf]
 
         ## Import ALL object attributes
+        skipped = []
         if import_obj_attrs:
             
             self.importObjectGroups(other, regex_filters, group_filters)
             self.importHostTree(other, regex_filters, restrict_to)
-            self.importObjAttrs(other, regex_filters, restrict_to)
+            skipped = self.importObjAttrs(other, regex_filters, restrict_to)
             self.importUserCols(other, regex_filters, restrict_to)
 
         ## Import history
@@ -1680,6 +2605,8 @@ class Series():
             self.addLog(None, None, "Finish importing traces from another series")
         
         self.save()
+
+        return skipped
     
     def importZtraces(self, other, regex_filters : list = [], import_attrs : bool = True, series_states=None, log_event=True):
         """Import all the ztraces from another series.
@@ -1764,10 +2691,19 @@ class Series():
             Params:
                 other (series): the series to import transforms from
                 import_as (list): the list of (alignment to import, name for alignment in current series)
-                series_states (dict): optiona dict of undo states for GUI
+                series_states (SeriesStates): the series undo states from the GUI
                 log_event (bool): True if the event should be logged
         """
-        for s_snum, s_section in self.enumerateSections(message="Importing alignments..."):
+        # breakable=False: this rewrites section.tforms on every section, so the
+        # undo has to be all-or-nothing. A breakable series state can be
+        # dissolved into per-section undos (SeriesStates.undoSection), which
+        # would leave the imported alignment present on some sections and absent
+        # on others, a state the Series.alignments property rejects outright.
+        for s_snum, s_section in self.enumerateSections(
+            message="Importing alignments...",
+            series_states=series_states,
+            breakable=False
+        ):
             if s_snum in other.sections:
                 o_section = other.loadSection(s_snum)
                 mags_match = abs(o_section.mag - s_section.mag) <= 1e-8
@@ -1904,48 +2840,6 @@ class Series():
                 g = group
         return g
     
-    def deleteDuplicateTraces(self, threshold : float, include_locked=False, series_states=None, log_event=True):
-        """Delete all duplicate traces in the series (keep tags).
-        
-            Params:
-                threshold (float): the threshold for overlapping traces to be considered duplicates
-                series_states (dict): optional dict of undo states for GUI
-                log_event (bool): True if event should be logged
-        """
-        removed = {}
-        for snum, section in self.enumerateSections(
-            message="Removing duplicate traces...",
-            series_states=series_states
-        ):
-            found_on_section = False
-            for cname in section.contours:
-                if not include_locked and self.getAttr(cname, "locked"):
-                    continue
-                i = 1
-                while i < len(section.contours[cname]):
-                    trace1 = section.contours[cname][i]
-                    # check against all previous traces
-                    for j in range(i-1, -1, -1):
-                        trace2 = section.contours[cname][j]
-                        # if overlaps, remove trace and break
-                        if trace1.overlaps(trace2, threshold=threshold):
-                            if snum not in removed:
-                                removed[snum] = set()
-                            removed[snum].add(cname)
-                            found_on_section = True
-                            trace1.mergeTags(trace2)
-                            section.removeTrace(trace2)
-                            i -= 1
-                            break
-                    i += 1
-            if found_on_section:
-                section.save()
-        
-        if log_event:
-            self.addLog(None, None, "Delete all duplicate traces")
-
-        return removed
-
     def addLog(self, obj_name : str, snum : int, event : str):
         """Add a log to the log set.
         

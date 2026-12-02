@@ -67,11 +67,20 @@ default_settings = {
     "roll_knife_window": 10,
     "trace_mode": "combo",  # combo, poly, scribble  # MFO
     "knife_del_threshold": 1.0,  # MFO
+    "knife_ignore_secondary_click": True,  # MFO
     "grid": [1, 1, 1, 1, 1, 1],  # MFO
     "sampling_frame_grid": True,  # MFO
     "flag_name": "",  # MFO
     "flag_color": [255, 0, 0],  # MFO
     "palette_inc_all": True,
+
+    # autoseg import trace colors
+    # Colors for autoseg-imported traces are chosen from a curated,
+    # grayscale-visible palette, mapped deterministically from each label id
+    # (see modules/backend/autoseg/palette.py). Leave the palette empty to use
+    # the shipped default; bump the seed to reshuffle the id -> color mapping.
+    "autoseg_color_palette": [],  # list of [R, G, B]; [] = built-in default
+    "autoseg_color_seed": 0,
 
     # shortcuts 
     "alloptions_act": "Shift+O",
@@ -88,6 +97,7 @@ default_settings = {
     "homeview_act": "Home",
     "selectall_act": "Ctrl+A",
     "deselect_act": "Ctrl+D",
+    "invertselection_act": "Ctrl+Shift+I",
     "edittrace_act": "Ctrl+E",
     "mergetraces_act": "Ctrl+M",
     "mergeobjects_act": "Ctrl+Shift+M",
@@ -100,6 +110,7 @@ default_settings = {
     "undo_act": "Ctrl+Z",
     "redo_act": "Ctrl+Y",
     "copy_act": "Ctrl+C",
+    "copytosections_act": "Ctrl+Alt+C",
     "cut_act": "Ctrl+X",
     "paste_act": "Ctrl+V",
     "pasteattributes_act": "Ctrl+B",

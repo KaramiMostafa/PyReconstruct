@@ -12,14 +12,17 @@ from PyReconstruct.modules.gui.dialog import (
     TraceDialog,
     ShapesDialog,
     ObjectGroupDialog,
+    CopyToSectionsDialog,
+    format_copy_result,
 )
 from PyReconstruct.modules.gui.utils import notify
 from PyReconstruct.modules.calc import (
     pixmapPointToField,
     getExterior, 
     mergeTraces, 
-    reducePoints, 
+    reducePoints,
     cutTraces,
+    uncuttable_closed_traces,
 )
 from PyReconstruct.modules.gui.table import (
     CopyTableWidget, 
@@ -422,6 +425,14 @@ class FieldWidgetTrace(FieldWidgetBase):
         self.section.selectAllTraces()
         self.generateView(generate_image=False)
 
+    def invertTraceSelection(self):
+        """Invert which traces are selected on the section."""
+        # disable if trace layer is hidden
+        if self.hide_trace_layer:
+            return
+        self.section.invertTraceSelection(include_hidden=self.show_all_traces)
+        self.generateView(generate_image=False)
+
     ############################################################################
     ## Interactions only accessible through the field ##########################
     ############################################################################
@@ -574,6 +585,24 @@ class FieldWidgetTrace(FieldWidgetBase):
         ## Pixelize the selected traces
         traces_to_cut = [self.section_layer.traceToPix(t) for t in traces]
 
+        ## Refuse a trace that cannot be cut, rather than deleting it
+        #
+        # A closed cut is a polygon difference and needs a polygon shapely will
+        # accept. A freehand outline that crosses itself is not one, and
+        # `cut_closed_traces` used to drop it from the result, which this
+        # method only inspects after `deleteTraces` has already run, so the
+        # object was deleted, nothing replaced it, no message was shown and the
+        # method returned True. Decide before anything is committed, and refuse
+        # the whole selection rather than cutting part of it.
+        if example_trace.closed and uncuttable_closed_traces(traces_to_cut):
+
+            notify(
+                "A selected trace crosses itself and cannot be cut.\n"
+                "The object was left unchanged."
+            )
+
+            return False
+
         ## Smooth cut if requested
         if self.series.getOption("roll_knife_average"):
             
@@ -592,6 +621,31 @@ class FieldWidgetTrace(FieldWidgetBase):
             self.series.getOption("knife_del_threshold"), 
             closed=example_trace.closed
         )
+
+        ## A cut line of fewer than two points is no cut at all
+        #
+        # `cutTraces` returns the list it was given, unchanged and by identity,
+        # for a degenerate cut line. A knife click with no drag produces one.
+        # Leave the section alone instead of deleting every selected trace and
+        # recreating it, which logged a modification and consumed a palette
+        # increment for a gesture that did nothing.
+        if cut_traces is traces_to_cut:
+            return False
+
+        ## Nothing to put back
+        #
+        # The last line of defense, for any path that returns no pieces at all
+        # (every piece under the delete threshold, an open trace shapely could
+        # not split). Deleting here is what loses an object, so refuse the whole
+        # operation rather than half-completing it.
+        if not cut_traces:
+
+            notify(
+                "The cut could not be completed.\n"
+                "The object was left unchanged."
+            )
+
+            return False
 
         ## Remove old traces
         self.section.deleteTraces(traces, log_event=False)
@@ -843,14 +897,14 @@ class FieldWidgetTrace(FieldWidgetBase):
             
             ## Get the selected names
             vscroll = None  # scroll bar if object list
-            data_table = self.table_manager.hasFocus()
-            
-            if isinstance(data_table, TraceTableWidget):
+            data_table = self.table_manager.activeTable(TraceTableWidget)
+
+            if data_table is not None:
                 selected_traces = data_table.getTraces(data_table.getSelected())
 
                 vscroll = data_table.table.verticalScrollBar()  # track scroll bar pos
                 scroll_pos = vscroll.value()
-            
+
             else:
                 selected_traces = self.section.selected_traces.copy()
                 
@@ -882,7 +936,59 @@ class FieldWidgetTrace(FieldWidgetBase):
             # call to update is handled by field_interaction decorator
         
         return wrapper
-    
+
+    @trace_function
+    def copyTracesToSections(self, traces : list):
+        """Copy the selected trace(s) onto multiple chosen sections at the same
+        field (x, y) location."""
+        if self.hide_trace_layer:
+            return False
+
+        # convert the selection to field coordinates, exactly as the copy path
+        # does, so the traces can be re-projected onto each target section
+        tform = self.section.tform
+        field_traces = []
+        for trace in traces:
+            field_trace = trace.copy()
+            field_trace.points = [tform.map(*p) for p in trace.points]
+            field_traces.append(field_trace)
+
+        # choose the target sections
+        chosen, confirmed = CopyToSectionsDialog(self, self.series).get()
+        if not confirmed:
+            return False
+
+        # never copy onto the source (current) section
+        current = self.series.current_section
+        excluded_current = current in chosen
+        chosen.discard(current)
+
+        if not chosen:
+            notify("No other sections were selected to copy to.")
+            return False
+
+        names = list(set(t.name for t in field_traces))
+
+        copied_to, skipped = self.series.copyTracesToSections(
+            field_traces, chosen, self.series_states
+        )
+
+        # refresh the object/trace lists and the field view (only if anything
+        # actually changed)
+        if copied_to:
+            self.table_manager.updateObjects(names)
+            self.reload()
+
+        # report the outcome to the user, listing the sections that ACTUALLY
+        # received the trace(s) so the message reflects what was done
+        message = format_copy_result(
+            copied_to, skipped, current if excluded_current else None
+        )
+        if message:
+            notify(message)
+
+        return bool(copied_to)
+
     @trace_function
     @field_interaction
     def traceDialog(self, traces : list):
@@ -898,6 +1004,7 @@ class FieldWidgetTrace(FieldWidgetBase):
         t, confirmed = TraceDialog(
             self,
             traces,
+            used_tags=self.series.data.usedTags(),
         ).exec()
         if not confirmed:
             return
@@ -998,20 +1105,34 @@ class FieldWidgetTrace(FieldWidgetBase):
     
     @trace_function
     @field_interaction
-    def mergeTraces(self, traces: list, merge_attrs_only=False, restrict: list=[]):
+    def mergeTraces(
+            self,
+            traces: list,
+            merge_attrs_only=False,
+            restrict: list=[],
+            attrs_from: Trace=None
+    ):
         """Merge traces.
-        
+
             Params:
                 traces (list): selected traces
                 merge_attrs_only (bool): True if only trace attributes should be merged
                 restrict (list): restrict merging to a list of traces
+                attrs_from (Trace): the trace whose attributes the merged trace
+                    keeps, one of the traces being merged. Defaults to the first
+                    of them, which is what the Merge action means by it; auto
+                    merge names the trace just drawn instead, so that the
+                    palette the user is tracing with is what survives.
         """
-        if len(traces) < 2:
+        to_merge = restrict if restrict else traces
+
+        # auto merge restricts to the traces it found overlapping, and only
+        # the trace just drawn among them is sure to be selected
+        if len(to_merge) < 2:
             notify("Please select two or more traces to merge.")
             return False
 
-        to_merge = restrict if restrict else traces
-        first_trace = to_merge[0]
+        first_trace = attrs_from if attrs_from is not None else to_merge[0]
 
         # set attributes to be the first object selected
         if merge_attrs_only is True:
@@ -1200,9 +1321,9 @@ class FieldWidgetTrace(FieldWidgetBase):
         def wrapper(self, *args, **kwargs):
             # get the selected names
             vscroll = None  # scroll bar if object list
-            data_table = self.table_manager.hasFocus()
+            data_table = self.table_manager.activeTable(ZtraceTableWidget)
 
-            if isinstance(data_table, ZtraceTableWidget):
+            if data_table is not None:
                 selected_ztraces = data_table.getSelected()
                 vscroll = data_table.table.verticalScrollBar() # keep track of scroll bar position
                 scroll_pos = vscroll.value()
@@ -1384,6 +1505,11 @@ class FieldWidgetTrace(FieldWidgetBase):
         # save the series state
         self.series_states.addState()
         
-        self.series.deleteZtraces(names)
+        unsmoothed = self.series.deleteZtraces(names)
+        if unsmoothed:
+            notify(
+                f"Ztrace smoothing was removed from {', '.join(unsmoothed)}, "
+                "because it used a deleted ztrace."
+            )
 
         return True

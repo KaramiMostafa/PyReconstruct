@@ -12,7 +12,7 @@ from PySide6.QtGui import (
     QPalette,
     QColor
 )
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QItemSelection, QItemSelectionModel
 
 from .data_table import DataTable
 from .history import HistoryTableWidget
@@ -35,6 +35,23 @@ from PyReconstruct.modules.gui.dialog import (
 from PyReconstruct.modules.gui.popup import (
     TextWidget,
 )
+
+
+def invert_object_rows(row_names : list, selected : set):
+    """Return the row indices to select when inverting an object selection.
+
+    Every row that is not currently selected becomes selected. Object rows are
+    freely selectable in the list (no lock restriction), so nothing is excluded
+    here -- this matches the object list's existing selection behavior.
+
+        Params:
+            row_names (list): object name at each row, in row order
+            selected (set): names of the currently selected objects
+        Returns:
+            (list): the row indices that should end up selected
+    """
+    return [r for r, name in enumerate(row_names) if name not in selected]
+
 
 class ObjectTableWidget(DataTable):
     
@@ -131,6 +148,17 @@ class ObjectTableWidget(DataTable):
                 ]
             },
             {
+                "attr_name": "selectionmenu",
+                "text": "Selection",
+                "opts":
+                [
+                    ("invertobjselection_act", "Invert selection", "", self.invertSelection),
+                    None,
+                    ("hideunselectedobj_act1", "Hide unselected objects", "", self.mainwindow.field.hideUnselectedObjects),
+                    ("showallobj_act1", "Show all objects", "", self.mainwindow.field.unhideAllObjects),
+                ]
+            },
+            {
                 "attr_name": "filtermenu",
                 "text": "Filter",
                 "opts":
@@ -194,8 +222,13 @@ class ObjectTableWidget(DataTable):
         # fill in the menu bar object
         populateMenuBar(self, self.menubar, menubar_list)
 
-        # create the right-click menu
-        context_menu_list = self.mainwindow.field.getObjMenu()
+        # create the right-click menu -- prepend the object-list-only
+        # "Invert selection" (a table selection op, so it lives here rather
+        # than in the shared field object menu)
+        context_menu_list = [
+            ("invertobjselection_act1", "Invert selection", "", self.invertSelection),
+            None,
+        ] + self.mainwindow.field.getObjMenu()
         self.context_menu = QMenu(self)
         populateMenu(self, self.context_menu, context_menu_list)
 
@@ -377,15 +410,19 @@ class ObjectTableWidget(DataTable):
         
         return items
     
-    def passesFilters(self, name : str):
+    def passesFilters(self, name : str, use_trace_data=True):
         """Check if an object passes the filters.
         
             Params:
                 name (str): the name of the object
+                use_trace_data (bool): False to skip the checks that read the
+                    object's trace data (that it exists, its tags and its
+                    configuration), so an object whose data is stale or not
+                    yet loaded is judged on the other filters alone
         """
 
         ## Return False if obj does not exists
-        if name not in self.series.data["objects"]:
+        if use_trace_data and name not in self.series.data["objects"]:
             return False
         
         ## Check user columns
@@ -409,7 +446,7 @@ class ObjectTableWidget(DataTable):
         
         ## Check tags
         filters_len = len(self.tag_filters)
-        if filters_len != 0:
+        if use_trace_data and filters_len != 0:
             object_tags = self.series.data.getTags(name)
             object_len = len(object_tags)
             union_len = len(object_tags.union(self.tag_filters))
@@ -441,7 +478,7 @@ class ObjectTableWidget(DataTable):
                     return False
 
         ## Check config
-        if dict(self.columns)["Configuration"]:
+        if use_trace_data and dict(self.columns)["Configuration"]:
             
             req_configs = [
                 ori for ori, req
@@ -485,6 +522,41 @@ class ObjectTableWidget(DataTable):
             list(self.series.data["objects"].keys())
         )
         return sortList(filtered_list)
+
+    def isFiltered(self) -> bool:
+        """Return True if any filter can hide an object from this list.
+
+        Mirrors the checks in passesFilters: the curation and configuration
+        filters apply only while their column is shown.
+        """
+        columns = dict(self.columns)
+        return any((
+            bool(self.re_filters) and self.re_filters != {".*"},
+            bool(self.tag_filters),
+            bool(self.group_filters),
+            columns["Curate"] and (
+                bool(self.cr_user_filters) or not all(self.cr_status_filter.values())
+            ),
+            columns["Configuration"] and not all(self.config_filters.values()),
+            bool(self.user_col_filters),
+            bool(self.host_filters),
+        ))
+
+    def refresh(self):
+        """Reload the objects this list can show, or the whole series if unfiltered.
+
+        With a filter set, only the objects that pass it are reloaded, so a
+        refresh to check one object does not wait on the whole series. The tag
+        and configuration filters are not used to choose them: they read the
+        very data being reloaded, so an object could start passing them.
+        """
+        if not self.isFiltered():
+            super().refresh()
+            return
+
+        self.manager.refreshObjects(
+            lambda name: self.passesFilters(name, use_trace_data=False)
+        )
 
     def createTable(self):
         """Create the table widget."""
@@ -557,10 +629,8 @@ class ObjectTableWidget(DataTable):
             Returns:
                 (str | list): the object name(s)
         """
-        selected_indexes = self.table.selectedIndexes()
         obj_names = []
-        for i in selected_indexes:
-            r = i.row()
+        for r in self.selectedRows():
             n = self.table.item(r, 0).text()
             obj_names.append(n)
 
@@ -574,6 +644,32 @@ class ObjectTableWidget(DataTable):
                 return obj_names[0]
         else:
             return obj_names
+
+    def invertSelection(self):
+        """Invert which objects are selected in the list.
+
+        Every object shown in the list that is not currently selected becomes
+        selected, and vice versa. Operates on the rows currently displayed, so
+        with no active filter this inverts against every object in the series.
+        """
+        row_count = self.table.rowCount()
+        if not row_count:
+            return
+
+        row_names = [self.table.item(r, 0).text() for r in range(row_count)]
+        selected = set(self.getSelected())
+        to_select = invert_object_rows(row_names, selected)
+
+        model = self.table.model()
+        last_col = self.table.columnCount() - 1
+        new_selection = QItemSelection()
+        for r in to_select:
+            new_selection.select(model.index(r, 0), model.index(r, last_col))
+
+        self.table.selectionModel().select(
+            new_selection,
+            QItemSelectionModel.ClearAndSelect
+        )
 
     def itemChanged(self, item : QTableWidgetItem):
         """User checked a checkbox."""
