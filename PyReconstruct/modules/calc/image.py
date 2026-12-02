@@ -12,11 +12,20 @@ def getImgDims(img_fp: Union[str, Path]) -> Tuple[height, width]:
 
     if not isinstance(img_fp, Path):
         img_fp = Path(img_fp)
+    if not img_fp.exists():
+        raise FileNotFoundError(img_fp)
     
-    if "scale_" in str(img_fp):
+    if img_fp.is_dir():
 
-        z = zarr.open(img_fp)
-        return z.shape
+        z = zarr.open(img_fp, mode="r")
+        from PyReconstruct.modules.backend.view.channel_utils import spatial_shape_from_array
+        return spatial_shape_from_array(z)
+
+    elif img_fp.suffix.lower() in (".tif", ".tiff"):
+        from tifffile import TiffFile
+        with TiffFile(img_fp) as tif:
+            series = tif.series[0]
+            return series.shape[series.axes.index("Y")], series.shape[series.axes.index("X")]
                 
     else:
 

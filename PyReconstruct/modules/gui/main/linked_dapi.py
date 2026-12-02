@@ -105,6 +105,24 @@ def is_multiplex_roi(object_groups, trace, kind: str) -> bool:
     return False
 
 
+def iter_review_rois(section):
+    """Yield physical traces, not object names (RNA and DAPI can share an ID)."""
+    groups = section.series.object_groups
+    for contour in section.contours.values():
+        for index, trace in enumerate(contour.traces):
+            if not trace.closed or trace.negative or len(trace.points) < 3:
+                continue
+            if is_mapped_rna_trace(trace):
+                layer = "mapped_mrna"
+            elif is_multiplex_roi(groups, trace, "rna"):
+                layer = "observed_mrna"
+            elif is_tracked_dapi_trace(groups, trace):
+                layer = "tracked_dapi"
+            else:
+                continue
+            yield layer, index, trace
+
+
 def visible_linked_traces(contours, name: str) -> list:
     """Return visible DAPI or mapped-RNA traces for a selected identity."""
     contour = contours.get(name)

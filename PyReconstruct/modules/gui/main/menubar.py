@@ -248,7 +248,8 @@ def return_section_menu(self):
                 [
                     ("exportsvg_act", "As .svg...", "", self.exportSectionSVG),
                     ("exportpng_act", "As .png...", "", self.exportSectionPNG),
-                    ("exportroi_act", "As .roi...", "", self.exportROIFiles)
+                    ("exportroi_act", "As .roi...", "", self.exportROIFiles),
+                    ("exportseriesroi_act", "Fiji ROI ZIPs per section...", "", self.exportSliceROISets),
                 ]
             }
         ]

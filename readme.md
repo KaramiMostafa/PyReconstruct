@@ -41,6 +41,7 @@ contract and authoritative plugin list.
   sections without closing the viewer.
 - Validation against independent expert ROIs.
 - Antibody-intensity CSVs, overlays, scatter plots, and summary reports.
+- Interactive per-section intensity review and [one Fiji ROI ZIP per section and layer](#inspect-cell-intensities-and-export-the-series-to-fiji).
 - Flexible handling of missing sections and missing image/ROI inputs.
 
 ### Segment inside a freehand outline
@@ -519,11 +520,39 @@ Then repeat the appropriate OS installation section.
    `multiplex_rna_anchor` as the mRNA group. The default windows use anchors
    1, 6, 19, and 40; edit the targets for shorter projects such as sections
    1–20. A target range may include its anchor (for example `6:4-12`); the
-   mapper automatically excludes section 6 itself. Keep **Replace previously
+   mapper skips the anchor itself and leaves other sections with observed mRNA untouched. Keep **Replace previously
    generated mapped ROIs** enabled when a rerun should replace earlier maps.
 9. Review low-confidence mappings and record expert feedback carefully.
 10. Optionally validate against independent expert ROIs and measure antibody
    intensity.
+
+### Inspect cell intensities and export the series to Fiji
+
+1. After tracking DAPI and mapping mRNA, open **Plug-In → Tracking → Explore cell intensities…**.
+   In the separate window, choose the section and the **signal** to measure.
+   If the antibody is in the project image, choose its channel (numbered from 0).
+   If the project contains only DAPI images, click **Choose aligned TIFF…** and select that
+   section’s antibody file. A single-channel TIFF uses channel 0, even if its filename
+   contains `ch01` or `ch02`. Use the same pixel grid and alignment as the project.
+2. Leave **Whole cell: observed mRNA, otherwise mapped** selected and click **Measure section**.
+   Each dot is one outline’s mean pixel intensity. Hover to see the section, ROI ID, DAPI
+   track ID when known, and mean; click to locate the outline in PyReconstruct. To measure
+   nuclear signal instead, select **Tracked DAPI nuclei**. After any ROI edits, measure again.
+3. The dotted upper cutoff defaults to the **median + 3 × scaled MAD** within that section,
+   channel, and ROI layer. Adjust the multiplier without reloading the image. With fewer
+   than five measurable cells or zero MAD, no cutoff is drawn. Above-cutoff cells are
+   **candidates for review**, not confirmed positives. **Save plot…** writes a PNG;
+   **Save CSV…** writes all cells, IDs, values, cutoff and flags. For older mapped traces
+   or anchors, **Load mapping IDs…** accepts the same project's `multiplex_rna_mapping.csv`.
+   The existing batch antibody report still uses a pooled cutoff; its labels can differ.
+4. For Fiji, choose **Section → Export → Fiji ROI ZIPs per section…** and select an
+   output directory. Open the resulting folder: `tracked_dapi/`, `observed_mrna/`,
+   and `mapped_mrna/` each contain **one ZIP per section with ROIs of that type**.
+   In Fiji open the same aligned source images in the same order (including any
+   placeholder slice), then **ROI Manager → More → Open…** and choose the section ZIP.
+   `index.csv` records source images, one-based stack positions, and original names.
+   The ZIPs use source-image pixels, not additional display-only project transforms.
+   No need to save individual cells. A new output folder is created for each export.
 
 Feedback is stored beside the `.jser` in
 `<series>.multiplex_feedback.json`. A wrong correction can affect many mapped

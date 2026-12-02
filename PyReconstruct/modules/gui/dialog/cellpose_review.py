@@ -2,13 +2,14 @@
 import re
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDoubleSpinBox, QFormLayout, QGraphicsScene, QGraphicsView,
-    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QVBoxLayout,
+    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout,
 )
 from PyReconstruct.modules.backend.view.channel_utils import _array_to_qimage
+from .plugin_task import run_task
 
 
 LAYER_CHOICES = {"DAPI nuclei": "dapi", "Anchor mRNA whole cells": "rna", "Other Cellpose ROIs": "generic"}
@@ -25,88 +26,6 @@ def parse_sections(text):
             raise ValueError("Use ascending ranges of at most 100,000 sections.")
         selected.update(dict.fromkeys(range(start, stop + 1)))
     return list(selected)
-
-
-class _Worker(QThread):
-    status = Signal(str)
-    dispatch = Signal(object)
-
-    def __init__(self, fn):
-        super().__init__()
-        self.fn, self.result, self.error = fn, None, None
-
-    def run(self):
-        try:
-            self.result = self.fn(self)
-        except Exception as e:
-            self.error = e
-
-    def on_ui(self, fn):
-        # Synchronous handoff: at most one section's result is queued in memory.
-        result = []
-        def invoke():
-            try:
-                result.append((True, fn()))
-            except Exception as e:
-                result.append((False, e))
-        self.dispatch.emit(invoke)
-        ok, value = result[0]
-        if not ok:
-            raise value
-        return value
-
-
-class _Progress(QDialog):
-    def __init__(self, parent, title, worker):
-        super().__init__(parent)
-        self.worker = worker
-        self.setWindowTitle(title)
-        layout = QVBoxLayout(self)
-        self.label = QLabel(title)
-        self.label.setWordWrap(True)
-        layout.addWidget(self.label)
-        bar = QProgressBar()
-        bar.setRange(0, 0)
-        layout.addWidget(bar)
-        self.stop = QPushButton("Stop")
-        self.stop.clicked.connect(self.reject)
-        layout.addWidget(self.stop)
-        self.setMinimumWidth(370)
-        worker.dispatch.connect(self.invoke, Qt.BlockingQueuedConnection)
-        worker.status.connect(self.status)
-        worker.finished.connect(self.accept)
-
-    @Slot(object)
-    def invoke(self, fn):
-        fn()
-
-    @Slot(str)
-    def status(self, text):
-        if self.stop.isEnabled():
-            self.label.setText(text)
-
-    def reject(self):
-        self.worker.requestInterruption()
-        self.stop.setEnabled(False)
-        self.label.setText("Stopping safely. An active prediction may need to finish.")
-
-    def closeEvent(self, event):
-        self.reject()
-        event.ignore()
-
-
-def run_task(parent, title, fn):
-    worker = _Worker(fn)
-    dialog = _Progress(parent, title, worker)
-    QTimer.singleShot(0, worker.start)
-    dialog.exec()
-    worker.wait()
-    # Parent-owned Qt dialogs otherwise retain each completed job, its closure and model.
-    worker.fn = None
-    dialog.setParent(None)
-    if worker.error is not None:
-        raise worker.error
-    return worker.result
 
 
 class CellposeReview(QDialog):

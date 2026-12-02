@@ -3,6 +3,7 @@
 
 from .main_imports import *
 from .linked_dapi import apply_mapped_feedback_style, is_multiplex_roi
+from ..dialog.plugin_task import compute_task, report_task, run_task
 
 
 ## The platform's native style name, captured before any theme switch
@@ -1263,6 +1264,45 @@ class MainWindow(QMainWindow):
                 exporter.export_roi(directory)
 
         notify("Traces exported as .roi files.")
+
+    def exportSliceROISets(self):
+        if not self.series or self.series.isWelcomeSeries():
+            notify("Open a tracked series first.")
+            return
+        if not modules_available("roifile"):
+            return
+        from PyReconstruct.modules.backend.exports.roi_export import export_slice_roi_sets
+        from .linked_dapi import iter_review_rois
+        folder = FileDialog.get("dir", self, "Save Fiji ROI sets in a new folder here")
+        if not folder:
+            return
+        self.saveAllData()
+        try:
+            root, count = run_task(self, "Exporting Fiji ROI sets", lambda w: export_slice_roi_sets(
+                self.series, folder, iter_review_rois, progress=w.status.emit, cancelled=w.isInterruptionRequested))
+        except Exception as e:
+            notify(f"Fiji export did not complete:\n{e}")
+            return
+        notify(f"Exported {count} contours to:\n{root}\n\nOpen the matching section ZIP in Fiji's ROI Manager. "
+               "Stack positions follow the project's section order; index.csv lists the source images.")
+
+    def openCellIntensityReview(self):
+        if not self.series or self.series.isWelcomeSeries():
+            notify("Open a tracked or mapped series first.")
+            return
+        try:
+            from PyReconstruct.modules.gui.dialog.intensity_review import IntensityReview
+            from pyrecon_connector import section_cell_intensities
+        except ImportError as e:
+            notify(f"Update the host and connector together and restart.\n{e}")
+            return
+        for window in self.findChildren(IntensityReview):
+            if window.series is self.series and window.isVisible():
+                window.raise_()
+                window.activateWindow()
+                return
+        window = IntensityReview(self)
+        window.show()
 
     def downloadExample(self):
         """Download example kharris2015 images to local machine."""
@@ -3329,6 +3369,7 @@ class MainWindow(QMainWindow):
                 source_prefix=source_prefix, source_group=source_group,
                 apply_feedback=bool(feedback_choice[0][1]),
                 return_details=True,
+                compute=lambda fn: compute_task(self, "Matching DAPI nuclei (Hungarian)…", fn),
             )
         except Exception as e:
             notify(f"Hungarian tracking failed:\n{e}")
@@ -3396,6 +3437,7 @@ class MainWindow(QMainWindow):
                 source_group=source_group,
                 apply_feedback=bool(feedback_choice[0][1]),
                 return_details=True,
+                compute=lambda fn: compute_task(self, "Matching DAPI nuclei (Bayesian)…", fn),
             )
         except Exception as e:
             notify(f"Bayesian Transformer tracking failed:\n{e}")
@@ -3491,6 +3533,7 @@ class MainWindow(QMainWindow):
                 boundary_threshold=boundary_threshold,
                 min_area=min_area,
                 device=device,
+                compute=lambda fn: compute_task(self, "Segmenting with U-Net…", fn),
             )
         except Exception as e:
             notify(f"U-Net segmentation failed:\n{e}")
@@ -3719,6 +3762,7 @@ class MainWindow(QMainWindow):
                 high_confidence_threshold=confidence_threshold,
                 overwrite=bool(overwrite_choice[0][1]),
                 apply_feedback=bool(feedback_choice[0][1]),
+                render=lambda fn: report_task(self, "Rendering mapping QC plots…", fn),
             )
         except Exception as e:
             notify(f"Multiplex mRNA mapping failed:\n{e}")
@@ -3970,9 +4014,9 @@ class MainWindow(QMainWindow):
         self.saveAllData()
         try:
             from pyrecon_connector import write_feedback_review
-            result = write_feedback_review(
+            result = report_task(self, "Writing expert feedback report…", lambda: write_feedback_review(
                 self.series, output_dir, prefixes=(dapi_prefix, rna_prefix, mapped_prefix)
-            )
+            ))
         except Exception as e:
             notify(f"Could not create feedback report:\n{e}")
             return
@@ -4007,10 +4051,10 @@ class MainWindow(QMainWindow):
         self.saveAllData()
         try:
             from pyrecon_connector import validate_mapped_rna
-            result = validate_mapped_rna(
+            result = report_task(self, "Validating mapped mRNA…", lambda: validate_mapped_rna(
                 self.series, output_dir, predicted_prefix, predicted_group,
                 expert_prefix, expert_group, distance,
-            )
+            ))
         except Exception as e:
             notify(f"Mapped mRNA validation failed:\n{e}")
             return
@@ -4041,10 +4085,10 @@ class MainWindow(QMainWindow):
         self.saveAllData()
         try:
             from pyrecon_connector import measure_antibody_intensity
-            result = measure_antibody_intensity(
+            result = report_task(self, "Measuring antibody intensities…", lambda: measure_antibody_intensity(
                 self.series, tiff_folder, output_dir, roi_prefix, roi_group,
                 channel, threshold_method,
-            )
+            ))
         except Exception as e:
             notify(f"Antibody intensity analysis failed:\n{e}")
             return

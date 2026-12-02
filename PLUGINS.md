@@ -36,7 +36,8 @@ results back to the open series.
 | Cellpose-SAM segmentation | Connector-native adapter | Cellpose/PyTorch |
 | DAPI-guided mRNA mapping | Connector-native adapter | None |
 | Expert feedback | Connector persistence plus host review UI | None |
-| Validation/intensity analysis | Connector-native adapter | NumPy/Matplotlib |
+| Validation/intensity analysis | Connector ROI measurements, batch report, and modeless host scatter plot with native trace navigation | NumPy/SciPy/Matplotlib |
+| Per-section Fiji export | Host's native trace-to-pixel conversion and ImageJ ROI exporter; separate tracked DAPI, observed and mapped mRNA archives | roifile |
 | Channels and ROI overlays | Thin customized-host viewer integration | None |
 
 The machine-readable source of truth is
