@@ -3648,7 +3648,8 @@ class MainWindow(QMainWindow):
             ["Training epochs (2–1000)", (True, "int", 100)],
             ["Use GPU", ("check", ("GPU", False))],
             ["Approval", ("check", ("I reviewed every cell of this layer on every listed section.", False))],
-            ["Unmarked cells are treated as background. Mapped RNA and tracking links are not training labels."],
+            ["Unmarked cells are background. Mapped RNA and tracking links are not training labels."],
+            ["Touching outlines are resolved in the training mask only. Earlier traces keep shared pixels."],
         ]
         response, ok = QuickDialog.get(self, structure, "Train Cellpose-SAM from reviewed outlines", spacing=10)
         if not ok:
@@ -3663,16 +3664,19 @@ class MainWindow(QMainWindow):
                 raise ValueError("Enter one to three distinct, nonnegative channel indexes.")
             from pyrecon_connector import train_reviewed_cellpose
             self.saveAllData()
-            path = run_task(self, "Preparing reviewed training data", lambda w: train_reviewed_cellpose(
+            result = run_task(self, "Preparing reviewed training data", lambda w: train_reviewed_cellpose(
                 self.series, numbers, LAYER_CHOICES[role], indexes, folder, approved=True, epochs=epochs,
-                gpu=gpu[0][1], cancelled=w.isInterruptionRequested, progress=w.status.emit))
+                gpu=gpu[0][1], cancelled=w.isInterruptionRequested, progress=w.status.emit, return_details=True))
         except InterruptedError as e:
             notify(str(e))
             return
         except Exception as e:
             notify(f"Could not train Cellpose-SAM:\n{e}")
             return
-        notify(f"New model saved:\n{path}\n\nChoose this file as a custom model in Cellpose-SAM. "
+        notify(f"New model saved:\n{result['weights']}\n\n"
+               f"Overlapping training outlines: {result['trimmed']} trimmed, {result['skipped']} skipped. "
+               "Your project ROIs were not changed. Per-ROI details are in review.json beside the model.\n\n"
+               "Choose this file as a custom model in Cellpose-SAM. "
                "Preview it on a section that was not used for training before applying it.")
 
     def importMultiplexROIFolders(self):

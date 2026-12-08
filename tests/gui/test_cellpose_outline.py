@@ -189,7 +189,8 @@ class CellposeOutlineTests(unittest.TestCase):
             return dialog.responses, True
         with patch.object(QuickDialog, "exec", fill), patch(
             "PyReconstruct.modules.gui.main.main_window.notify"
-        ) as notice, patch("pyrecon_connector.train_reviewed_cellpose", return_value="/model/weights") as train:
+        ) as notice, patch("pyrecon_connector.train_reviewed_cellpose", return_value={
+            "weights": "/model/weights", "trimmed": 7, "skipped": 1}) as train:
             self.approved = False
             MainWindow.trainReviewedCellpose(self.host)
             train.assert_not_called()
@@ -197,6 +198,8 @@ class CellposeOutlineTests(unittest.TestCase):
             MainWindow.trainReviewedCellpose(self.host)
             self.assertEqual(train.call_args.args[1:4], ([0, 6], "dapi", [1]))
             self.assertIn("/model/weights", notice.call_args.args[0])
+            self.assertTrue(train.call_args.kwargs["return_details"])
+            self.assertIn("7 trimmed, 1 skipped", notice.call_args.args[0])
 
     def test_visible_review_autopreviews_then_closes_without_saving(self):
         self.model.eval.return_value = np.ones((96, 128), dtype=np.int32)
