@@ -1,0 +1,5 @@
+# Run from the folder containing all four clones, not from inside this repository.
+-e ./PyReconstruct
+-e ./PyReconstruct_Tracking_PlugIn_Hungarian
+-e ./PyReconstruct_Tracking_PlugIn_BayesianTransformer
+-e ./PyReconstruct_connector_tracking_plugin

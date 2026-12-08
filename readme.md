@@ -7,6 +7,14 @@ This branch extends [PyReconstruct](https://github.com/SynapseWeb/PyReconstruct)
 with microscopy plug-ins for EM registration, segmentation, DAPI tracking, mRNA ROI mapping,
 expert review, and antibody-intensity analysis.
 
+**First time?** Start with **[Install on a Mac](#macos-installation)** or **[Install on Windows](#windows-installation)**.
+You do not need to know Git, use PowerShell, or install Python separately.
+**Already installed?** [Open the app](#launch) · [Update an existing copy](#updating-an-existing-installation) · [Train Cellpose from corrected outlines](#train-a-separate-cellpose-model-optional).
+For Linux, use the [Linux instructions](#linux-installation).
+
+<details>
+<summary>For developers: how the four repositories fit together</summary>
+
 The complete tracking installation uses four sibling repositories:
 
 ```text
@@ -20,6 +28,8 @@ GitHub/
 PyReconstruct and the connector use `cellpose-custom-model`; the two independent
 tracking engines use `main`. See [PLUGINS.md](PLUGINS.md) for the assembly
 contract and authoritative plugin list.
+
+</details>
 
 ## Customized features
 
@@ -78,6 +88,12 @@ contract and authoritative plugin list.
 Correct the outlines for **every** cell of one layer on a few complete sections.
 For newly drawn cells, add the objects to that layer's object group. Don't train
 on sections labeled only inside a freehand area: unlabeled cells become background.
+Touching outlines don't stop training. In the training mask only, the first ROI
+in the section's trace order keeps the shared pixels, as in the Cellpose editor.
+A later ROI keeps its free pixels, or is skipped if it duplicates another ROI
+or its free portion is too small. The training summary gives counts, and
+`review.json` beside the weights lists the affected ROIs by section. Saved
+project outlines are never trimmed or deleted by training.
 Choose **Plug-In → Segmentation → Train Cellpose-SAM from reviewed outlines…**.
 Select the layer, list only reviewed sections, use the same channels as for
 prediction, select an output folder, and check the expert approval box.
@@ -216,60 +232,40 @@ installation to verify. Install and test CPU mode before adding CUDA.
 
 ## macOS installation
 
-### macOS requirements
+**1. Install Miniconda.** This keeps the app separate from other Python software. If you already use Anaconda or Miniconda, skip the download. Otherwise, click **Apple menu → About This Mac**. If it says **Chip: Apple M…**, download the [Apple Silicon installer](https://repo.anaconda.com/miniconda/Miniconda3-latest-MacOSX-arm64.pkg). If it says **Processor: Intel**, use the [Intel Mac installer](https://repo.anaconda.com/miniconda/Miniconda3-latest-MacOSX-x86_64.pkg). Double-click the downloaded file and finish the installer.
 
-- Install the Xcode command-line tools if Git is unavailable:
-
-  ```bash
-  xcode-select --install
-  ```
-
-- On Apple Silicon, use a native `arm64` Terminal and native Conda. Check with:
-
-  ```bash
-  uname -m
-  python -c "import platform; print(platform.machine())"
-  ```
-
-  Both should report `arm64`. Do not mix Rosetta/x86 Python with arm64 Qt or
-  PyTorch packages.
-
-### Install on macOS
+**2. Open Terminal.** Press **Command + Space**, type **Terminal**, then press **Return**. Copy the following lines into that window. Press **Return** and wait for the prompt to come back. If a command reports an error, stop there. Do not paste the next block.
 
 ```bash
-mkdir -p ~/GitHub/pyreconstruct-custom
-cd ~/GitHub/pyreconstruct-custom
-
-git clone --branch cellpose-custom-model https://github.com/KaramiMostafa/PyReconstruct.git
-git clone --branch cellpose-custom-model https://github.com/KaramiMostafa/PyReconstruct_connector_tracking_plugin.git
-git clone https://github.com/KaramiMostafa/PyReconstruct_Tracking_PlugIn_Hungarian.git
-git clone https://github.com/KaramiMostafa/PyReconstruct_Tracking_PlugIn_BayesianTransformer.git
-
-conda create -n pyreconstruct-custom python=3.11 pip setuptools wheel -y
+conda create --override-channels -c conda-forge -n pyreconstruct-custom python=3.11 pip git -y
 conda activate pyreconstruct-custom
-python -m pip install --upgrade pip setuptools wheel
+python --version
 ```
 
-Apple Silicon:
+Only continue if you see **`(pyreconstruct-custom)`** and **`Python 3.11.x`**. If Terminal says `conda: command not found`, quit and reopen Terminal after installing Miniconda. If the environment already exists, run only the last two lines.
+
+**3. Install the image-processing software.** Use **one** line, matching **About This Mac**:
+
+**Apple chip (M1, M2, M3 or newer):**
 
 ```bash
-python -m pip install "torch==2.5.1" "torchvision==0.20.1"
+conda run --no-capture-output -n pyreconstruct-custom python -m pip install torch==2.5.1 torchvision==0.20.1
 ```
 
-Intel Mac:
+**Intel chip:**
 
 ```bash
-python -m pip install "torch==2.2.2" "torchvision==0.17.2"
+conda run --no-capture-output -n pyreconstruct-custom python -m pip install torch==2.2.2 torchvision==0.17.2
 ```
 
-Install the host, tracking engines, and connector:
+**4. Create a folder for the app:**
 
 ```bash
-python -m pip install -e ./PyReconstruct
-python -m pip install -e ./PyReconstruct_Tracking_PlugIn_Hungarian
-python -m pip install -e ./PyReconstruct_Tracking_PlugIn_BayesianTransformer
-python -m pip install -e ./PyReconstruct_connector_tracking_plugin
+mkdir -p "$HOME/PyReconstruct-Lab"
+cd "$HOME/PyReconstruct-Lab"
 ```
+
+**Next: [Download the app and open it](#download-the-app-and-open-it).** Skip the Linux and Windows instructions.
 
 ## Linux installation
 
@@ -325,53 +321,53 @@ working CPU environment.
 
 ## Windows installation
 
-### Windows requirements
+**1. Install two items (64-bit Windows on Intel or AMD).** Download [Miniconda for Windows](https://repo.anaconda.com/miniconda/Miniconda3-latest-Windows-x86_64.exe), double-click it, and select **Just Me**. Skip Miniconda if you already have Anaconda or Miniconda. Install the [Microsoft Visual C++ x64 runtime](https://aka.ms/vc14/vc_redist.x64.exe) as well; Cellpose needs it. Your existing Python can stay.
 
-- Use **Anaconda Prompt** or a Windows Terminal profile where `conda` works.
-- Install [Git for Windows](https://git-scm.com/download/win).
-- Install the Microsoft [Visual C++ 2015–2022 Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
-  PyTorch may otherwise fail while loading `c10.dll` with `WinError 1114`.
-- Do not use the system Python 3.14 installation.
+**2. Open the right window.** Click **Start**, type **Anaconda Prompt**, and open it. Use **Anaconda Prompt**, not PowerShell or the Python window. Paste the following commands, press **Enter**, and wait for them to finish. Stop on an error.
 
-### Install on Windows PowerShell
+```bat
+conda create --override-channels -c conda-forge -n pyreconstruct-custom python=3.11 pip git -y
+conda activate pyreconstruct-custom
+python --version
+```
 
-```powershell
-cd $HOME
-mkdir GitHub -ErrorAction SilentlyContinue
-cd GitHub
+Only continue if the prompt starts with **`(pyreconstruct-custom)`** and Python says **`3.11.x`**. If it still says **`(base)`**, do not install anything there. If the environment already exists, run only the last two lines above.
 
+**3. Install the CPU version of PyTorch and create a local folder for the app.** You do not need a graphics card or CUDA.
+
+```bat
+conda run --no-capture-output -n pyreconstruct-custom python -m pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
+if not exist "%USERPROFILE%\PyReconstruct-Lab" mkdir "%USERPROFILE%\PyReconstruct-Lab"
+cd /d "%USERPROFILE%\PyReconstruct-Lab"
+```
+
+**Next: download the app below.**
+
+## Download the app and open it
+
+**Mac and Windows:** stay in the same window and folder from the steps above. Paste this block **once**. These four downloads are the app and its plug-ins. Keep the folders together; you do not need to open or rename them.
+
+```text
 git clone --branch cellpose-custom-model https://github.com/KaramiMostafa/PyReconstruct.git
 git clone --branch cellpose-custom-model https://github.com/KaramiMostafa/PyReconstruct_connector_tracking_plugin.git
 git clone https://github.com/KaramiMostafa/PyReconstruct_Tracking_PlugIn_Hungarian.git
 git clone https://github.com/KaramiMostafa/PyReconstruct_Tracking_PlugIn_BayesianTransformer.git
-
-conda create -n pyreconstruct-custom python=3.11 pip setuptools wheel -y
-conda activate pyreconstruct-custom
-python -m pip install --upgrade pip setuptools wheel
 ```
 
-Install the stable CPU build first:
+When all four are downloaded, install them together. The first install downloads large files and can take a while.
 
-```powershell
-python -m pip install --index-url https://download.pytorch.org/whl/cpu `
-  "torch==2.5.1" "torchvision==0.20.1"
+```text
+conda run --no-capture-output -n pyreconstruct-custom python -m pip install -r PyReconstruct/requirements-custom-local.txt
 ```
 
-Install the host, tracking engines, and connector from their parent folder:
+After installation finishes without errors, run this check. It should print **Plug-ins ready**.
 
-```powershell
-python -m pip install -e .\PyReconstruct
-python -m pip install -e .\PyReconstruct_Tracking_PlugIn_Hungarian
-python -m pip install -e .\PyReconstruct_Tracking_PlugIn_BayesianTransformer
-python -m pip install -e .\PyReconstruct_connector_tracking_plugin
+```text
+cd PyReconstruct
+python -c "import torch, torchvision, cellpose, PyReconstruct, pyrecon_connector, tracking_hungarian, tracking_BayesianTransformer; print('Plug-ins ready')"
 ```
 
-For NVIDIA acceleration, use the PyTorch 2.5.1 command generated by the
-[official PyTorch selector](https://pytorch.org/get-started/locally/) instead
-of the CPU command.
-
-If `conda activate` is unavailable in PowerShell, run `conda init powershell`,
-close every Terminal window, and open it again.
+Now type **`python -m PyReconstruct.run`** and press Enter. In the app, look for **Plug-In → Segmentation → Cellpose-SAM…**. If you cannot see it, use [Plug-In menu is missing](#plug-in-menu-is-missing). If installation failed, copy the **first error message** and the command above it when asking for help.
 
 ## Verify the installation
 
@@ -394,9 +390,10 @@ Expected results:
 
 ## Launch
 
-From any directory after activating the environment:
+**Every time after installation:** on a Mac open **Terminal**; on Windows open **Anaconda Prompt**. Paste these two lines. You do not need to find the four folders or reinstall anything. If you already had a working environment named `synapses`, use that name instead.
 
 ```bash
+conda activate pyreconstruct-custom
 python -m PyReconstruct.run
 ```
 
@@ -425,7 +422,7 @@ for expert-rejected ROIs.
 
 ## Updating an existing installation
 
-macOS/Linux:
+**Already have a working copy? Do not create a second environment or clone again.** Close the app. Open Terminal (Mac/Linux) or Anaconda Prompt (Windows). First go to the folder containing all four downloaded folders. For the beginner setup above, use `cd "$HOME/PyReconstruct-Lab"` on a Mac or `cd /d "%USERPROFILE%\PyReconstruct-Lab"` in Anaconda Prompt. If your lab originally used a folder called `GitHub`, go there instead. Activate your usual environment (replace `pyreconstruct-custom` with `synapses` if needed).
 
 ```bash
 conda activate pyreconstruct-custom
@@ -435,13 +432,10 @@ git -C PyReconstruct_connector_tracking_plugin switch cellpose-custom-model
 git -C PyReconstruct_connector_tracking_plugin pull --ff-only origin cellpose-custom-model
 git -C PyReconstruct_Tracking_PlugIn_Hungarian pull --ff-only origin main
 git -C PyReconstruct_Tracking_PlugIn_BayesianTransformer pull --ff-only origin main
-python -m pip install -e ./PyReconstruct
-python -m pip install -e ./PyReconstruct_Tracking_PlugIn_Hungarian
-python -m pip install -e ./PyReconstruct_Tracking_PlugIn_BayesianTransformer
-python -m pip install -e ./PyReconstruct_connector_tracking_plugin
+python -m pip install -r PyReconstruct/requirements-custom-local.txt
 ```
 
-PowerShell uses the same commands; replace `./` with `.\` if desired.
+Then [open the app](#launch).
 
 ## Troubleshooting
 
@@ -471,27 +465,22 @@ python -m pip install -e ./PyReconstruct_connector_tracking_plugin
 Install/repair the Microsoft Visual C++ x64 Redistributable, restart Windows,
 activate the environment, and reinstall the matching CPU pair:
 
-```powershell
-python -m pip uninstall -y torch torchvision
-python -m pip install --index-url https://download.pytorch.org/whl/cpu `
-  "torch==2.5.1" "torchvision==0.20.1"
+```bat
+conda run -n pyreconstruct-custom python -m pip install --force-reinstall --no-deps torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
 ```
 
 ### Qt reports an incompatible processor
 
-The Python environment and Qt wheel have different CPU architectures. Delete
-and recreate the Conda environment from a native Terminal. On Apple Silicon,
-both architecture checks in the macOS section must report `arm64`.
+On an Apple Silicon Mac, run `uname -m` and `python -c "import platform; print(platform.machine())"` in the activated environment. Both should report `arm64`. If they disagree, check that you used the Apple Silicon installer and are not running Terminal under Rosetta.
 
 ### Clean environment recreation
 
 ```bash
 conda deactivate
 conda env remove -n pyreconstruct-custom -y
-conda create -n pyreconstruct-custom python=3.11 pip setuptools wheel -y
 ```
 
-Then repeat the appropriate OS installation section.
+This deletes the named software environment. Use it only if you intentionally want a fresh install. Then repeat the environment and install steps for your OS; don't download the four code folders again.
 
 ## Typical multiplex workflow
 
