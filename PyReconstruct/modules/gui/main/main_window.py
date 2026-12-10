@@ -3560,6 +3560,10 @@ class MainWindow(QMainWindow):
         self.seriesModified(True)
         notify(f"U-Net segmentation done. Created {n} ROI traces on section {self.series.current_section}.")
 
+    def runVolumeAnalysis(self):
+        from ..dialog.volume_analysis import open_volume_analysis
+        open_volume_analysis(self)
+
     def runCellposeSAMSegmentation(self):
         if self.series and self.series.isWelcomeSeries():
             notify("Open a real series first.")

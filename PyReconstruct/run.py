@@ -18,6 +18,11 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--tracking-worker"]:
     worker_main(*sys.argv[2:])
     sys.exit(0)
 
+if __name__ == "__main__" and sys.argv[1:2] == ["--volume-cellpose-worker"]:
+    from pyrecon_connector.volume_cellpose import worker_main
+    worker_main(*sys.argv[2:])
+    sys.exit(0)
+
 import PySide6
 from PySide6.QtWidgets import QApplication
 

@@ -39,6 +39,7 @@ contract and authoritative plugin list.
 - Preview Cellpose-SAM outlines, segment selected sections in batches, and
   fine-tune a separate model from expert-reviewed DAPI or anchor-mRNA outlines.
 - Hungarian and Bayesian DAPI tracking across available sections.
+- [3D cell ROIs and signal](#measure-cells-in-a-3d-microscope-stack): measure an existing Fiji label volume or run Cellpose-SAM on a Z-stack.
 - Track-aware DAPI selection: click multiple tracked cells and each native
   selection contour gets a distinct display color that follows the same cell ID
   while stepping through sections. Saved ROI colors are not modified.
@@ -102,6 +103,18 @@ model, project ROIs, tracking feedback, or existing custom models. Allow time
 and memory for training; you can stop it. The completion message gives the
 new **weights** file. Choose it under **custom Cellpose/SAM model** and preview
 on a section **not** used for training before adopting it.
+
+### Measure cells in a 3D microscope stack
+
+1. Open **Plug-In → Segmentation → 3D cell ROIs and signal…**. No project is required. Choose a TIFF/OME-TIFF stack or a small resliced crop, then a folder to save results. Use **one position and one time point**. Only tick *Untagged TIFF pages are Z planes* if you know the pages represent depth.
+2. Choose **Measure existing 3D ROIs** for a single-channel label TIFF (0 = background; a different integer per cell), a Fiji 3D Manager voxel `.3droi`, or a ZIP of those objects. An ordinary 2D ROI Manager ZIP is different. Or choose **Segment a Z-stack with Cellpose-SAM** and select the channel showing the cell boundaries. This runs Cellpose in 3D, not serial-section tracking.
+3. Select the **channel to measure** (1 is the first channel in Fiji). Confirm the X, Y and Z voxel sizes in **µm**; enter missing values from the acquisition or reslice settings. A separate signal TIFF or study-region mask is optional. All inputs must use exactly the **same grid, origin, orientation and crop**; the tool does not register or resample them.
+4. For measurements only, leave the three cutoff boxes blank. To classify cells, enter **either** a minimum mean raw intensity **or** a voxel intensity cutoff and the minimum fraction of cell voxels above it (e.g., `0.5` for half). Use a cutoff established with your controls, not a value taken from another image by default.
+5. Open the new `volume_…` folder shown when the run finishes. **cells.csv** has one row per 3D object: ID, voxel count, volume (µm³), and raw signal sum and mean. A study-region mask also produces **cells_in_region.csv**: cells with at least half their voxels inside the region, measured over their entire supplied mask. A cell cut by the image edge is measured only where visible. **labels.ome.tif** is the quantitative label volume; **run.json** records channels (zero-based in this file), calibration and cutoffs.
+
+**To review in PyReconstruct:** leave *Also save a PyReconstruct review volume* checked, then choose **File → New → From neuroglancer zarr…**, open **review.zarr**, and select the **cells** label group. The displayed image is the signal channel; `autoseg_17` corresponds to cell 17 in the CSV. These are native editable contours for inspection, not a replacement for the voxel mask. Edits do not automatically recalculate the CSV. For voxel-object ZIPs, the CSV maps each assigned ID to its original Fiji name and value.
+
+**Large stacks:** start with a representative crop. Measurement reads one plane at a time; the optional review copy uses additional disk space. Cellpose inference runs in a separate process and requires the selected volume in memory. CPU is the default; request GPU acceleration if your Cellpose installation supports it. Inference is limited to 32 million effective voxels (`Z × Y × X × max(1, Z spacing / X spacing)`); this is a guard, not a RAM guarantee. Larger stacks can still be measured from existing labels. Cellpose and the native review export require square XY pixels; imported objects can be quantified with unequal X and Y spacing. For proprietary microscope files, export a calibrated TIFF first.
 
 ## EM registration
 
