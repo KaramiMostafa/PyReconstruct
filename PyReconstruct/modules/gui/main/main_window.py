@@ -3333,6 +3333,7 @@ class MainWindow(QMainWindow):
         EMRegistrationDialog(self, series=series).exec()
 
     def runHungarianTracking(self):
+        from ..dialog.tracking_area import area_fields, tracking_scope, publish_tracks
         if self.series and self.series.isWelcomeSeries():
             notify("Open a real series first.")
             return
@@ -3351,11 +3352,11 @@ class MainWindow(QMainWindow):
             ["Prefix", (True, "text", "cell_")],
             ["Expert constraints", ("check", ("Apply saved expert feedback", True))],
         ]
-        response, confirmed = QuickDialog.get(self, structure, "Hungarian Tracking", spacing=10)
+        response, confirmed = QuickDialog.get(self, structure + area_fields(), "Hungarian Tracking", spacing=10)
         if not confirmed:
             return
 
-        start_sec, end_sec, source_prefix, source_group, prefix, feedback_choice = response
+        start_sec, end_sec, source_prefix, source_group, prefix, feedback_choice, mode, boundary, motion = response
 
         try:
             from pyrecon_connector import run_hungarian_tracking_on_series
@@ -3366,10 +3367,13 @@ class MainWindow(QMainWindow):
         try:
             result = run_hungarian_tracking_on_series(
                 self.series, start_sec, end_sec, prefix=prefix,
+                scope=tracking_scope(self.field.section, mode, boundary), compensate=bool(motion[0][1]),
+                states=self.field.series_states, publish=lambda save: publish_tracks(self, save),
                 source_prefix=source_prefix, source_group=source_group,
                 apply_feedback=bool(feedback_choice[0][1]),
                 return_details=True,
-                compute=lambda fn: compute_task(self, "Matching DAPI nuclei (Hungarian)…", fn),
+                compute=lambda fn: run_task(self, "Matching DAPI nuclei (Hungarian)…",
+                                            lambda w: fn(cancelled=w.isInterruptionRequested)),
             )
         except Exception as e:
             notify(f"Hungarian tracking failed:\n{e}")
@@ -3387,10 +3391,11 @@ class MainWindow(QMainWindow):
         notify(
             f"Hungarian tracking done. Renamed {renamed} traces. "
             f"Evaluated {feedback_evaluated} saved DAPI link constraint(s); "
-            f"{feedback_applied} required a track change."
+            f"{feedback_applied} required a track change." + self._trackingAreaSummary(result)
         )
 
     def runBayesianTracking(self):
+        from ..dialog.tracking_area import area_fields, tracking_scope, publish_tracks
         if self.series and self.series.isWelcomeSeries():
             notify("Open a real series first.")
             return
@@ -3409,14 +3414,14 @@ class MainWindow(QMainWindow):
             ["Prefix", (True, "text", "bt_cell_")],
             ["Model checkpoint", ("file", "", "PyTorch checkpoints (*.pt *.pth);;All files (*)")],
             ["Training epochs if no checkpoint", ("int", 20)],
-            ["Max motion", ("float", 200.0)],
+            ["Max displacement (field µm)", ("float", 200.0)],
             ["Expert constraints", ("check", ("Apply saved expert feedback", True))],
         ]
-        response, confirmed = QuickDialog.get(self, structure, "Bayesian Transformer Tracking", spacing=10)
+        response, confirmed = QuickDialog.get(self, structure + area_fields(), "Bayesian Transformer Tracking", spacing=10)
         if not confirmed:
             return
 
-        start_sec, end_sec, source_prefix, source_group, prefix, model_path, epochs, max_motion, feedback_choice = response
+        start_sec, end_sec, source_prefix, source_group, prefix, model_path, epochs, max_motion, feedback_choice, mode, boundary, motion = response
 
         try:
             from pyrecon_connector import run_bayesian_tracking_on_series
@@ -3431,13 +3436,16 @@ class MainWindow(QMainWindow):
                 end_sec,
                 prefix=prefix,
                 model_path=model_path,
+                scope=tracking_scope(self.field.section, mode, boundary), compensate=bool(motion[0][1]),
+                states=self.field.series_states, publish=lambda save: publish_tracks(self, save),
                 train_epochs=epochs,
                 motion_threshold=max_motion,
                 source_prefix=source_prefix,
                 source_group=source_group,
                 apply_feedback=bool(feedback_choice[0][1]),
                 return_details=True,
-                compute=lambda fn: compute_task(self, "Matching DAPI nuclei (Bayesian)…", fn),
+                compute=lambda fn: run_task(self, "Matching DAPI nuclei (Bayesian)…",
+                                            lambda w: fn(cancelled=w.isInterruptionRequested)),
             )
         except Exception as e:
             notify(f"Bayesian Transformer tracking failed:\n{e}")
@@ -3455,8 +3463,16 @@ class MainWindow(QMainWindow):
         notify(
             f"Bayesian Transformer tracking done. Renamed {renamed} traces. "
             f"Evaluated {feedback_evaluated} saved DAPI link constraint(s); "
-            f"{feedback_applied} required a track change."
+            f"{feedback_applied} required a track change." + self._trackingAreaSummary(result)
         )
+
+    @staticmethod
+    def _trackingAreaSummary(result):
+        if not isinstance(result, dict) or "auto_links" not in result:
+            return ""
+        text = f"\n{result['auto_links']} automatic links before feedback; {result['sections']} populated sections."
+        missing = result.get("missing_boundaries", [])
+        return text + ("\nSkipped sections without a boundary: " + ", ".join(map(str, missing)) if missing else "")
 
     def configureLinkedDAPIHighlight(self):
         if self.series and self.series.isWelcomeSeries():

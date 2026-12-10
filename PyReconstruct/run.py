@@ -12,6 +12,12 @@ if getattr(sys, "frozen", False):
     import multiprocessing
     multiprocessing.freeze_support()
 
+if __name__ == "__main__" and sys.argv[1:2] == ["--tracking-worker"]:
+    # A frozen worker must not initialize Qt or open a second main window.
+    from pyrecon_connector.tracking_job import worker_main
+    worker_main(*sys.argv[2:])
+    sys.exit(0)
+
 import PySide6
 from PySide6.QtWidgets import QApplication
 

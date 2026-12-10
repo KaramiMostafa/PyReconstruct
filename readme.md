@@ -489,6 +489,27 @@ This deletes the named software environment. Use it only if you intentionally wa
    prefixes such as `dapi_` and `rna_`.
 3. Track only DAPI ROIs. Keep **Only source object group** set to
    `multiplex_dapi`; this prevents anchor mRNA ROIs from entering tracking.
+   Either tracker offers **Track within**:
+
+   - **Whole sections** (default): track the entire field.
+   - **Selected outline across aligned sections**: draw a closed boundary (not a
+     nucleus), select it with the Pointer, then open tracking. Its position in the
+     project's active alignment is used on every section; no boundary copies are saved.
+   - **Named outline on each section**: draw one closed boundary named
+     `tracking_area` per slice, or right-click the first one → **Copy to sections…**,
+     then move or edit the copies to follow changing tissue. Enter the same name in
+     the tracking dialog. Missing boundaries are skipped, never treated as whole slides.
+
+   A cell is included when its **centroid** is inside or on the boundary. Only
+   eligible cells are renamed. Automatic tracks stop at a missing/empty section;
+   cells on the far side get new IDs. An explicit reviewed link can bridge a gap.
+   **Estimate local tissue displacement** adjusts matching positions only; it
+   does not warp contours, images, or your boundary. For severe distortion or
+   repeated patterns, inspect the results and correct uncertain links before
+   mapping mRNA. The Bayesian model without a checkpoint uses estimated links
+   for training, not expert ground truth. Both trackers use a separate CPU
+   worker in the customized Python installation. Stop during matching to
+   discard the run; use series undo after writeback.
 4. Click one or more tracked DAPI ROIs and move through sections to visually
    inspect the same highlighted cell IDs. Click an active ROI again to remove
    only that identity, or use deselect-all to clear the set. Configure this under
