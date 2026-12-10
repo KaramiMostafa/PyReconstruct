@@ -8,7 +8,8 @@ from PySide6.QtWidgets import QApplication, QWidget
 from tifffile import imwrite
 from PyReconstruct.modules.datatypes import Series, Trace, Transform
 from PyReconstruct.modules.backend.func.state_manager import SeriesStates
-from PyReconstruct.modules.gui.dialog.tracking_area import tracking_scope, publish_tracks, MODES
+from PyReconstruct.modules.gui.dialog.quick_dialog import QuickDialog
+from PyReconstruct.modules.gui.dialog.tracking_area import area_fields, tracking_scope, publish_tracks
 from pyrecon_connector import run_bayesian_tracking_on_series, run_hungarian_tracking_on_series
 
 
@@ -39,32 +40,76 @@ def project(tmp_path):
 
 
 @pytest.mark.parametrize("runner", [run_hungarian_tracking_on_series, run_bayesian_tracking_on_series])
-@pytest.mark.parametrize("mode", [1,2])
+@pytest.mark.parametrize("mode", ["Drawn or copied outlines on each section", "Repeat current section's outline across the range"])
 def test_real_scoped_tracking_and_undo(project, runner, mode):
     s = project
     states = SeriesStates(s)
     sec = s.loadSection(0)
-    sec.selected_traces = [sec.contours["tracking_area"].traces[0]]
-    scope = tracking_scope(sec, MODES[mode], "tracking_area")
+    per_section = mode.startswith("Drawn")
+    assert not sec.selected_traces
+    scope = tracking_scope(sec, mode, "tracking_area")
     opts = {"train_epochs":1} if runner is run_bayesian_tracking_on_series else {}
     original = {n: s.loadSection(n).getDict()["contours"] for n in range(4)}
     parent = QWidget()
     r = runner(s, 0, 3, scope=scope, prefix="cell_", source_group="multiplex_dapi",
                return_details=True, states=states, publish=lambda save: publish_tracks(parent, save), **opts)
-    assert r["renamed"] == (4 if mode == 1 else 3)
-    assert r["missing_boundaries"] == ([] if mode == 1 else [2])
+    assert r["renamed"] == (3 if per_section else 4)
+    assert r["missing_boundaries"] == ([2] if per_section else [])
     for n in range(4):
         current = s.loadSection(n).getDict()["contours"]
         for name in ("cell_00000","tracking_area","rna_1"):
             assert current.get(name) == original[n].get(name)
-        if mode == 2 and n == 2:
+        if per_section and n == 2:
             assert current == original[n]
         else:
-            tid = "cell_00002" if mode == 2 and n == 3 else "cell_00001"
+            tid = "cell_00002" if per_section and n == 3 else "cell_00001"
             assert current[tid] == original[n][f"dapi_{n}"]
     states.undoState()
     for n in range(4):
         assert s.loadSection(n).getDict()["contours"] == original[n]
+
+
+def test_native_copies_used_from_unoutlined_section_without_selection(project):
+    s = project
+    sec = s.loadSection(0)
+    circle = sec.contours["tracking_area"][0].copy()
+    circle.name = "circle"
+    sec.addTrace(circle)
+    sec.save()
+    # Section 0 has the identity transform; these points are in field coordinates.
+    assert s.copyTracesToSections([circle], [1, 3]) == ([1, 3], [])
+    # Move one copied boundary to cover the other DAPI cell on that section.
+    edited = s.loadSection(3)
+    outline = edited.contours["circle"][0]
+    outline.points = [(x+23, y+10) for x, y in outline.points]
+    edited.save()
+    current = s.loadSection(2)
+    assert not current.selected_traces and "circle" not in current.contours
+    dlg = QuickDialog(None, area_fields(s), "Tracking")
+    assert dlg.inputs[0].widget.currentText() == "Whole sections"
+    dlg.inputs[0].widget.setCurrentIndex(1)
+    assert dlg.accept(close=False)
+    mode, name, _ = dlg.responses
+    assert name == "circle"
+    scope = tracking_scope(current, mode, name)
+    result = run_hungarian_tracking_on_series(s, 0, 3, scope=scope,
+        source_group="multiplex_dapi", return_details=True)
+    assert result["renamed"] == 3 and result["missing_boundaries"] == [2]
+    assert "dapi_2" in s.loadSection(2).contours
+    after = s.loadSection(3)
+    assert "dapi_3" in after.contours and "cell_00000" not in after.contours
+    assert after.contours["circle"][0].points == outline.points
+
+
+def test_custom_name_and_missing_reference(project):
+    current = project.loadSection(2)
+    dlg = QuickDialog(None, area_fields(project), "Tracking")
+    assert dlg.inputs[1].widget.text() == "tracking_area"
+    assert tracking_scope(current, "Whole sections", "") is None
+    assert tracking_scope(current, "Drawn or copied outlines on each section", " tissue ") == {
+        "name": "tissue", "mode": "per_section"}
+    with pytest.raises(ValueError, match="current section"):
+        tracking_scope(current, "Repeat current section's outline across the range", "tissue")
 
 
 def test_invalid_boundary_fails_without_write(project):

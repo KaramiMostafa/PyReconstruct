@@ -1,29 +1,40 @@
 """Shared options for both DAPI trackers; use the native trace tools for drawing/copying."""
-MODES = ["Whole sections", "Selected outline across aligned sections", "Named outline on each section"]
+WHOLE = "Whole sections"
+DRAWN = "Drawn or copied outlines on each section"
+REPEAT = "Repeat current section's outline across the range"
 
 
-def area_fields():
+def area_fields(series):
+    # Look up the two customary names in the existing index, even when the
+    # currently displayed section has no boundary. Do not scan sections or ROIs.
+    objects = series.data["objects"]
+    name = "tracking_area" if "tracking_area" in objects and "circle" not in objects else "circle"
     return [
-        ["Track within", (True, "combo", MODES, MODES[0])],
-        ["Boundary name (per-section mode)", ("text", "tracking_area")],
-        ["Use Closed Trace to draw a boundary. For different shapes, use the same name on each slice, "
-         "or right-click a boundary → Copy to sections… and adjust the copies. Missing boundaries are skipped."],
+        ["Track within", (True, "combo", [WHOLE, DRAWN, REPEAT], WHOLE)],
+        ["Boundary object name (for outlines only)", ("text", name)],
+        ["Draw or copy closed outlines with the same name. Nothing needs to stay selected.\n"
+         "Drawn or copied: use each section's own outlines; skip sections without one.\n"
+         "Repeat: use one outline from the current section at the same aligned position on every section."],
         ["Motion correction", ("check", ("Estimate local tissue displacement between sections", True))],
     ]
 
 
 def tracking_scope(section, mode, name):
-    if mode == MODES[0]:
+    if mode == WHOLE:
         return None
-    if mode == MODES[2]:
-        if not name.strip():
-            raise ValueError("Enter the name of your per-section boundary.")
-        return dict(mode="per_section", name=name.strip())
-    selected = section.selected_traces
-    if mode != MODES[1] or len(selected) != 1 or not selected[0].closed or selected[0].negative:
-        raise ValueError("Select one closed, positive boundary with the Pointer before opening tracking.")
-    trace = selected[0]
-    return dict(mode="aligned", name=trace.name, points=section.tform.map(trace.points))
+    name = name.strip()
+    if not name:
+        raise ValueError("Enter the object name used for your outlines (for example, circle).")
+    if mode == DRAWN:
+        return dict(mode="per_section", name=name)
+    if mode != REPEAT:
+        raise ValueError("Unknown tracking area mode.")
+    contour = section.contours.get(name)
+    if not contour or len(contour) != 1 or not contour[0].closed or contour[0].negative:
+        raise ValueError(f"To repeat '{name}', the current section ({section.n}) must contain exactly one "
+                         "closed, positive outline with that name. For copies on individual sections, "
+                         f"choose “{DRAWN}”.")
+    return dict(mode="aligned", name=name, points=section.tform.map(contour[0].points))
 
 
 def publish_tracks(parent, save_all):

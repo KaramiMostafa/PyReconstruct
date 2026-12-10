@@ -3352,7 +3352,7 @@ class MainWindow(QMainWindow):
             ["Prefix", (True, "text", "cell_")],
             ["Expert constraints", ("check", ("Apply saved expert feedback", True))],
         ]
-        response, confirmed = QuickDialog.get(self, structure + area_fields(), "Hungarian Tracking", spacing=10)
+        response, confirmed = QuickDialog.get(self, structure + area_fields(self.series), "Hungarian Tracking", spacing=10)
         if not confirmed:
             return
 
@@ -3417,7 +3417,7 @@ class MainWindow(QMainWindow):
             ["Max displacement (field µm)", ("float", 200.0)],
             ["Expert constraints", ("check", ("Apply saved expert feedback", True))],
         ]
-        response, confirmed = QuickDialog.get(self, structure + area_fields(), "Bayesian Transformer Tracking", spacing=10)
+        response, confirmed = QuickDialog.get(self, structure + area_fields(self.series), "Bayesian Transformer Tracking", spacing=10)
         if not confirmed:
             return
 

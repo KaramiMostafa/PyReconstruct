@@ -492,13 +492,18 @@ This deletes the named software environment. Use it only if you intentionally wa
    Either tracker offers **Track within**:
 
    - **Whole sections** (default): track the entire field.
-   - **Selected outline across aligned sections**: draw a closed boundary (not a
-     nucleus), select it with the Pointer, then open tracking. Its position in the
-     project's active alignment is used on every section; no boundary copies are saved.
-   - **Named outline on each section**: draw one closed boundary named
-     `tracking_area` per slice, or right-click the first one → **Copy to sections…**,
-     then move or edit the copies to follow changing tissue. Enter the same name in
-     the tracking dialog. Missing boundaries are skipped, never treated as whole slides.
+   - **Drawn or copied outlines on each section**: draw a closed area named
+     `circle`. To reuse it, select it once, right-click → **Copy to sections…**,
+     and enter a range (for example, `12-15`). You can also draw or adjust each
+     section's outlines separately. Open tracking from **any section**, choose
+     this mode, and check **Boundary object name** (`circle`, or your own name).
+     **Nothing needs to stay selected.** Only cells inside at least one saved
+     outline with that name on their section are eligible. Sections without one
+     are skipped; for tracking you need eligible cells on at least two sections.
+   - **Repeat current section's outline across the range**: if you have drawn
+     just one boundary and want to reuse its aligned position everywhere *without
+     making copies*, open tracking from the section containing it and enter its
+     object name. This mode ignores outlines on the other sections.
 
    A cell is included when its **centroid** is inside or on the boundary. Only
    eligible cells are renamed. Automatic tracks stop at a missing/empty section;
