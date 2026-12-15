@@ -35,6 +35,7 @@ results back to the open series.
 | U-Net segmentation | Connector-native adapter | PyTorch |
 | Cellpose-SAM segmentation | Connector-native adapter | Cellpose/PyTorch |
 | 3D cell ROIs and signal | Connector reads TIFF planes or Fiji voxel objects, measures whole instances, exports a native review Zarr; optional isolated 3D inference | tifffile/Zarr; Cellpose/PyTorch for inference |
+| Red/green 3D segmentation and overlap | Independently segment or import each color, count 3D objects and report shared voxels; export whole-cell candidate labels for unambiguous pairs | Same volumetric connector and 3D Cellpose worker |
 | DAPI-guided mRNA mapping | Connector-native adapter | None |
 | Expert feedback | Connector persistence plus host review UI | None |
 | Validation/intensity analysis | Connector ROI measurements, batch report, and modeless host scatter plot with native trace navigation | NumPy/SciPy/Matplotlib |

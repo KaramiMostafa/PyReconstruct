@@ -40,6 +40,7 @@ contract and authoritative plugin list.
   fine-tune a separate model from expert-reviewed DAPI or anchor-mRNA outlines.
 - Hungarian and Bayesian DAPI tracking across available sections.
 - [3D cell ROIs and signal](#measure-cells-in-a-3d-microscope-stack): measure an existing Fiji label volume or run Cellpose-SAM on a Z-stack.
+- [Red/green 3D segmentation and overlap](#count-red-and-green-cells-in-a-3d-stack): segment both channels independently and find cells whose ROIs overlap.
 - Track-aware DAPI selection: click multiple tracked cells and each native
   selection contour gets a distinct display color that follows the same cell ID
   while stepping through sections. Saved ROI colors are not modified.
@@ -115,6 +116,15 @@ on a section **not** used for training before adopting it.
 **To review in PyReconstruct:** leave *Also save a PyReconstruct review volume* checked, then choose **File → New → From neuroglancer zarr…**, open **review.zarr**, and select the **cells** label group. The displayed image is the signal channel; `autoseg_17` corresponds to cell 17 in the CSV. These are native editable contours for inspection, not a replacement for the voxel mask. Edits do not automatically recalculate the CSV. For voxel-object ZIPs, the CSV maps each assigned ID to its original Fiji name and value.
 
 **Large stacks:** start with a representative crop. Measurement reads one plane at a time; the optional review copy uses additional disk space. Cellpose inference runs in a separate process and requires the selected volume in memory. CPU is the default; request GPU acceleration if your Cellpose installation supports it. Inference is limited to 32 million effective voxels (`Z × Y × X × max(1, Z spacing / X spacing)`); this is a guard, not a RAM guarantee. Larger stacks can still be measured from existing labels. Cellpose and the native review export require square XY pixels; imported objects can be quantified with unequal X and Y spacing. For proprietary microscope files, export a calibrated TIFF first.
+
+### Count red and green cells in a 3D stack
+
+1. Open **Plug-In → Segmentation → Red/green 3D segmentation and overlap…**. No open project is needed. Choose **Segment each raw channel with 3D Cellpose**. Select the red TIFF, the green TIFF, and a results folder. If both channels are in one TIFF, choose it once and leave the green file blank.
+2. Choose the red and green channels (starting at 1). Both must already be aligned on the same voxel grid, orientation and crop. Confirm the X, Y and Z voxel sizes in µm. If calibration is uncertain, **Use native voxel grid** permits an exploratory run: Cellpose assumes equal spacing and no physical volumes are reported. Start with a crop; the inference limit above applies per channel.
+3. Choose how much overlap is needed. The default **1 shared voxel, 0% minimum** is a screen, not proof that two objects are the same cell. Setting **50%**, for example, requires at least half of *each* object to overlap. One-to-many or many-to-one matches are listed for review, not counted as double-labeled candidates. No intensity cutoff or DAPI tracking is used.
+4. The completion window shows the counts and output folder. **red/** and **green/** each contain the independent 3D label TIFF and cell table. **overlaps.csv** lists the paired IDs, shared voxels, fraction of each object and decision. **double_candidates.ome.tif** retains the whole red ROI and its ID for each unambiguous pair (not just the intersection); **summary.json** records totals and settings. Red and green totals each include their double-labeled candidates.
+
+Already segmented in Fiji or Cellpose? Choose **Compare existing 3D ROIs** in step 1, then select a label TIFF or Fiji 3D Manager voxel-object ZIP for each color. This compares your saved objects without rerunning Cellpose. For untagged label TIFFs, tick the Z-planes option only if the pages are depth slices.
 
 ## EM registration
 

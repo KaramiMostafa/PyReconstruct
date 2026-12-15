@@ -3564,6 +3564,10 @@ class MainWindow(QMainWindow):
         from ..dialog.volume_analysis import open_volume_analysis
         open_volume_analysis(self)
 
+    def runRedGreenVolume(self):
+        from ..dialog.volume_coloc import open_red_green
+        open_red_green(self)
+
     def runCellposeSAMSegmentation(self):
         if self.series and self.series.isWelcomeSeries():
             notify("Open a real series first.")
