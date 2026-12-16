@@ -7,6 +7,47 @@ TITLE = "3D cell ROIs and signal"
 IMPORT = "Measure existing 3D ROIs"
 PREDICT = "Segment a Z-stack with Cellpose-SAM"
 TIFF = "TIFF stacks (*.tif *.tiff);;All files (*)"
+BUILTIN = "Built-in Cellpose-SAM"
+CUSTOM = "Custom model"
+SAME_RED = "Same as red"
+
+
+def _bind_model_file(choice, file):
+    def update(value):
+        file.required = value == CUSTOM
+        file.widget.setEnabled(file.required)
+        if not file.required:
+            file.widget.le.clear()
+    choice.widget.currentTextChanged.connect(update)
+    update(choice.widget.currentText())
+
+
+def volume_settings(parent, fields, title, *, segment, paired=False):
+    """Append model controls only for inference. Keep model paths separate from measurement settings."""
+    if not segment:
+        reply, ok = QuickDialog.get(parent, fields, title)
+        return (reply if ok else None), {}
+    labels = ("Red model", "Green model") if paired else ("Model",)
+    rows = [["Choose a trusted Cellpose-SAM checkpoint for each custom model."]]
+    for index, label in enumerate(labels):
+        choices = [BUILTIN, CUSTOM] + ([SAME_RED] if index else [])
+        rows.append([label, (True, "combo", choices, BUILTIN),
+                     ("file", "", "Cellpose model files (*);;PyTorch files (*.pt *.pth)")])
+    dialog = QuickDialog(parent, fields + rows, title)
+    count = 2 * len(labels)
+    selectors = dialog.inputs[-count:]
+    for choice, file in zip(selectors[::2], selectors[1::2]):
+        _bind_model_file(choice, file)
+    reply, ok = dialog.exec()
+    if not ok:
+        return None, {}
+    settings, models = reply[:-count], reply[-count:]
+    if not any(models[1::2]):
+        return settings, {}
+    if paired:
+        _, red, green_source, green = models
+        return settings, dict(red_model_path=red, green_model_path=red if green_source == SAME_RED else green)
+    return settings, dict(model_path=models[1])
 
 
 def open_volume_analysis(parent):
@@ -49,8 +90,8 @@ def open_volume_analysis(parent):
         ]
         if mode == PREDICT:
             fields.append([("check", ("Use GPU if available for Cellpose (optional)", False))])
-        reply, ok = QuickDialog.get(parent, fields, "3D measurements")
-        if not ok:
+        reply, models = volume_settings(parent, fields, "3D measurements", segment=mode == PREDICT)
+        if reply is None:
             return
         source, signal, sx, sy, sz, mean, voxel, frac, review, *device = reply
         result = run_task(parent, TITLE, lambda w: run_volume_analysis(path, output,
@@ -60,7 +101,7 @@ def open_volume_analysis(parent):
             min_fraction=frac, review=review[0][1], pages_as_z=pages,
             signal_path=signal_file or None, region_path=region_file or None,
             gpu=bool(device and device[0][0][1]),
-            cancelled=w.isInterruptionRequested, status=w.status.emit))
+            cancelled=w.isInterruptionRequested, status=w.status.emit, **models))
     except InterruptedError:
         return
     except Exception as exc:

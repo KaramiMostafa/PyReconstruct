@@ -105,6 +105,15 @@ and memory for training; you can stop it. The completion message gives the
 new **weights** file. Choose it under **custom Cellpose/SAM model** and preview
 on a section **not** used for training before adopting it.
 
+### Choose a custom model for 3D Cellpose
+
+[Update both PyReconstruct and the connector](#updating-an-existing-installation) and restart. Under **Plug-In → Segmentation**, choose a 3D tool and select segmentation from raw images. The next window defaults to **Built-in Cellpose-SAM**.
+
+- **3D cell ROIs and signal:** set **Model** to **Custom model**, then **Browse** to a trusted Cellpose-SAM weights file, including a compatible checkpoint saved by the 2D training tool.
+- **Red/green 3D segmentation and overlap:** set **Red model** to **Custom model** and browse to the file. For **Green model**, choose **Same as red** to reuse it, **Custom model** for another file, or leave the built-in model selected. Each channel is segmented independently.
+
+Select the weights file itself, even if it has no extension. Do not select a folder, a mask, a training report or a legacy Cellpose 3 model. Each run's `run.json` records the choice and custom file path. Model controls are hidden when importing existing ROIs.
+
 ### Measure cells in a 3D microscope stack
 
 1. Open **Plug-In → Segmentation → 3D cell ROIs and signal…**. No project is required. Choose a TIFF/OME-TIFF stack or a small resliced crop, then a folder to save results. Use **one position and one time point**. Only tick *Untagged TIFF pages are Z planes* if you know the pages represent depth.

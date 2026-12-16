@@ -4,7 +4,7 @@ from pathlib import Path
 
 from .quick_dialog import QuickDialog
 from .plugin_task import run_task
-from .volume_analysis import TIFF
+from .volume_analysis import TIFF, volume_settings
 from ..utils import notify
 
 TITLE = "Red/green 3D segmentation and overlap"
@@ -52,8 +52,9 @@ def open_red_green(parent):
         ]
         if mode == RAW:
             fields.append([("check", ("Use GPU if available for Cellpose", False))])
-        reply, ok = QuickDialog.get(parent, fields, "Red/green channels and overlap rule")
-        if not ok:
+        reply, models = volume_settings(parent, fields, "Red/green channels and overlap rule",
+                                          segment=mode == RAW, paired=True)
+        if reply is None:
             return
         rc,gc,*rest = reply
         red_roi,green_roi = rest[:2] if mode == IMPORT else (None,None)
@@ -64,7 +65,7 @@ def open_red_green(parent):
             red_roi=red_roi, green_roi=green_roi, voxel_only=native,
             spacing_xyz=None if native else (sx,sy,sz), min_voxels=minimum, min_fraction=percent/100,
             pages_as_z=pages, gpu=bool(device and device[0][0][1]),
-            cancelled=w.isInterruptionRequested, status=w.status.emit))
+            cancelled=w.isInterruptionRequested, status=w.status.emit, **models))
         counts = json.loads((result/"summary.json").read_text(encoding="utf-8"))
     except InterruptedError:
         return

@@ -1,6 +1,7 @@
 import csv
 
 import numpy as np
+import pytest
 import tifffile
 from PySide6.QtWidgets import QApplication
 
@@ -54,7 +55,8 @@ def test_red_green_action_compares_two_roi_sets(tmp_path, monkeypatch):
     np.testing.assert_array_equal(tifffile.imread(result/"double_candidates.ome.tif"),a)
 
 
-def test_raw_red_green_dialog_defaults_use_distinct_channels(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode",["builtin","shared","separate","mixed"])
+def test_raw_red_green_dialog_models_and_channels(tmp_path, monkeypatch, mode):
     from PyReconstruct.modules.gui.dialog import volume_coloc as gui
     from pyrecon_connector import volume_workflow
     app = QApplication.instance() or QApplication([])
@@ -63,23 +65,77 @@ def test_raw_red_green_dialog_defaults_use_distinct_channels(tmp_path, monkeypat
     p = tmp_path/"two.ome.tif"
     tifffile.imwrite(p,a,photometric="minisblack",metadata=dict(axes="ZCYX",PhysicalSizeX=.5,
                                                                PhysicalSizeY=.5,PhysicalSizeZ=1))
-    def get(parent, fields, title):
-        dlg = gui.QuickDialog(parent,fields,title)
-        if title == gui.TITLE:
+    red, green = tmp_path/"my red model", tmp_path/"green.pt"
+    for file in (red,green):
+        file.write_bytes(b"model")
+    def interact(dlg):
+        if dlg.windowTitle() == gui.TITLE:
             dlg.inputs[1].widget.le.setText(str(p))
             dlg.inputs[3].widget.le.setText(str(tmp_path))
+        else:
+            r,rf,g,gf = dlg.inputs[-4:]
+            assert not rf.widget.isEnabled() and not gf.widget.isEnabled()
+            if mode != "builtin":
+                r.widget.setCurrentText("Custom model")
+                assert rf.required and rf.widget.isEnabled()
+                rf.widget.le.setText(str(red))
+            if mode == "separate":
+                g.widget.setCurrentText("Custom model")
+                gf.widget.le.setText(str(green))
+            if mode == "shared":
+                g.widget.setCurrentText("Same as red")
+                assert not gf.required and not gf.widget.isEnabled()
         assert dlg.accept(close=False)
         return dlg.responses,True
     calls = []
-    def predict(path, work, channel, pages, spacing, gpu, check):
-        calls.append((channel,spacing,gpu))
+    def predict(path, work, channel, pages, spacing, gpu, check, model_path=None):
+        calls.append((channel,spacing,gpu,model_path))
         file = work/"pred.npy"
         np.save(file,(a[:,channel]!=0).astype(np.uint16))
         return np.load(file,mmap_mode="r")
-    monkeypatch.setattr(gui.QuickDialog,"get",get)
+    monkeypatch.setattr(gui.QuickDialog,"exec",interact)
     monkeypatch.setattr(volume_workflow,"predict_labels",predict)
     messages = []
     monkeypatch.setattr(gui,"notify",messages.append)
     gui.open_red_green(None)
     assert "Double-labeled candidates: 1" in messages[-1], messages
-    assert calls == [(0,(.5,.5,1),False),(1,(.5,.5,1),False)]
+    red_path = str(red.resolve()) if mode != "builtin" else None
+    green_path = {"shared":red_path,"separate":str(green.resolve())}.get(mode)
+    assert calls == [(0,(.5,.5,1),False,red_path),(1,(.5,.5,1),False,green_path)]
+
+
+def test_single_volume_custom_checkpoint(tmp_path,monkeypatch):
+    from PyReconstruct.modules.gui.dialog import volume_analysis as gui
+    from pyrecon_connector import volume_workflow
+    app = QApplication.instance() or QApplication([])
+    p = tmp_path/"image.ome.tif"
+    a = np.ones((3,8,8),np.uint16)
+    tifffile.imwrite(p,a,photometric="minisblack",metadata=dict(axes="ZYX",PhysicalSizeX=.5,
+                                                               PhysicalSizeY=.5,PhysicalSizeZ=1))
+    weights = tmp_path/"checkpoint"
+    weights.write_bytes(b"test")
+    def interact(dlg):
+        if dlg.windowTitle()==gui.TITLE:
+            dlg.inputs[0].widget.le.setText(str(p))
+            dlg.inputs[1].widget.setCurrentText(gui.PREDICT)
+            dlg.inputs[4].widget.le.setText(str(tmp_path))
+        else:
+            source, file = dlg.inputs[-2:]
+            source.widget.setCurrentText("Custom model")
+            file.widget.le.setText(str(weights))
+            source.widget.setCurrentIndex(0)
+            assert not file.widget.text() and not file.required
+            source.widget.setCurrentText("Custom model")
+            file.widget.le.setText(str(weights))
+        assert dlg.accept(close=False)
+        return dlg.responses, True
+    def predict(path, work, channel, pages, spacing, gpu, check, model_path=None):
+        assert model_path == str(weights.resolve())
+        np.save(work/"pred.npy",a)
+        return np.load(work/"pred.npy",mmap_mode="r")
+    monkeypatch.setattr(gui.QuickDialog,"exec",interact)
+    monkeypatch.setattr(volume_workflow,"predict_labels",predict)
+    messages = []
+    monkeypatch.setattr(gui,"notify",messages.append)
+    gui.open_volume_analysis(None)
+    assert "Saved 3D labels" in messages[-1], messages
